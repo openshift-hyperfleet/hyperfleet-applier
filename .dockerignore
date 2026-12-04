@@ -10,3 +10,6 @@ bin/
 .golangci.yml
 
 coverage.out
+
+# Always generate the pinned wire models inside the build.
+pkg/desire/client/internal/wire/wire.gen.go

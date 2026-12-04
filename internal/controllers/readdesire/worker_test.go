@@ -15,7 +15,9 @@ import (
 	"k8s.io/client-go/util/workqueue"
 
 	"github.com/openshift-hyperfleet/hyperfleet-applier/pkg/desire"
+	"github.com/openshift-hyperfleet/hyperfleet-applier/pkg/desire/client"
 	"github.com/openshift-hyperfleet/hyperfleet-applier/pkg/desire/store/memory"
+	"github.com/stretchr/testify/require"
 )
 
 // ---- fixtures & helpers -------------------------------------------------
@@ -630,4 +632,28 @@ func TestProcessNextWorkItem_UpdateFailureRetries(t *testing.T) {
 	if got := c.FailedStatusWrites(); got != 1 {
 		t.Errorf("failed status writes = %d, want 1", got)
 	}
+}
+
+// An absent Kubernetes object emits no watch event after an API outage. The
+// rate-limited retry must be sufficient to record its observation after recovery.
+func TestPendingReadRecoversAfterClientRetryExhaustion(t *testing.T) {
+	base := memory.New()
+	id := readIdentity("default", "absent")
+	seedReadDesire(t, base, id, "owner")
+	c := New(base, &getErroringStatusStore{statusStore: base, err: client.ErrRetryExhausted},
+		newFakeDynamicClient(t), newTestMapper(), testManagementCluster, time.Hour)
+	queue := workqueue.NewTypedRateLimitingQueue(workqueue.DefaultTypedControllerRateLimiter[desire.Identity]())
+	defer queue.ShutDown()
+	c.queue = queue
+	queue.Add(id)
+	require.True(t, c.processNextWorkItem(t.Context()))
+	require.Equal(t, 1, queue.NumRequeues(id))
+	c.status = base
+	require.Eventually(t, func() bool { return queue.Len() == 1 }, time.Second, time.Millisecond)
+	require.True(t, c.processNextWorkItem(t.Context()))
+	got, err := base.GetReadDesire(t.Context(), id)
+	require.NoError(t, err)
+	condition := findCondition(got.Status.Status, desire.TypeSuccessful)
+	require.NotNil(t, condition)
+	require.Equal(t, desire.ReasonNotFound, condition.Reason)
 }

@@ -287,7 +287,7 @@ func TestPollOnce_ValidDesireStartsInformer(t *testing.T) {
 }
 
 // TestPollOnce_DeletedDesireStopsInformer proves an informer is torn down
-// once its ReadDesire is deleted from the store, across two pollOnce ticks -
+// once its ReadDesire is deleted from the store, after a successful poll -
 // not just that InformerManager.Reconcile does when handed a shrinking seen
 // set directly.
 func TestPollOnce_DeletedDesireStopsInformer(t *testing.T) {
@@ -303,7 +303,8 @@ func TestPollOnce_DeletedDesireStopsInformer(t *testing.T) {
 	t.Cleanup(c.informers.shutdownAll)
 
 	c.pollOnce(ctx)
-	if _, ok, _ := c.informers.Lister(id); !ok {
+	first, ok, _ := c.informers.Lister(id)
+	if !ok {
 		t.Fatalf("informer does not exist after first pollOnce, want one running")
 	}
 
@@ -311,6 +312,13 @@ func TestPollOnce_DeletedDesireStopsInformer(t *testing.T) {
 		t.Fatalf("DeleteReadDesire: %v", err)
 	}
 
+	c.spec = erroringSpecLister{err: errors.New("final page unavailable")}
+	c.pollOnce(ctx)
+	if current, exists, _ := c.informers.Lister(id); !exists || current != first {
+		t.Fatal("failed list discarded or restarted the active informer")
+	}
+
+	c.spec = store
 	c.pollOnce(ctx)
 	if _, ok, _ := c.informers.Lister(id); ok {
 		t.Errorf("informer still exists after its ReadDesire was deleted, want none")

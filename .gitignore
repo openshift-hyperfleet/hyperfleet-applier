@@ -45,3 +45,6 @@ dist/
 build/
 secrets/
 bin/
+
+# Generated from the pinned Desire Store OpenAPI contract
+pkg/desire/client/internal/wire/wire.gen.go

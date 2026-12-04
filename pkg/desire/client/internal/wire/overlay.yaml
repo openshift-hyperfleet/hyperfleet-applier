@@ -1,0 +1,29 @@
+overlay: 1.0.0
+info:
+  title: Preserve arbitrary Kubernetes JSON and distinguish absent identity fields from empty strings
+  version: 1.0.0
+actions:
+  - target: $.components.schemas.Desire.properties.kubeContent
+    update:
+      x-go-type: json.RawMessage
+  - target: $.components.schemas.Desire.properties.status
+    update:
+      x-go-type: json.RawMessage
+  - target: $.components.schemas.StatusWrite.properties.status
+    update:
+      x-go-type: json.RawMessage
+  - target: $.components.schemas.Desire.properties.group
+    update:
+      x-go-type: "*string"
+  - target: $.components.schemas.Desire.properties.namespace
+    update:
+      x-go-type: "*string"
+  - target: $.components.schemas.DesireReference.properties.group
+    update:
+      x-go-type: "*string"
+  - target: $.components.schemas.DesireReference.properties.namespace
+    update:
+      x-go-type: "*string"
+  - target: $.components.schemas.DesireList.properties.next_cursor
+    update:
+      x-go-type: json.RawMessage

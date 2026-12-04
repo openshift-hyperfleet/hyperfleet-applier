@@ -52,8 +52,19 @@ help: ## Display this help
 	@awk 'BEGIN {FS = ":.*##"; printf "\nUsage:\n  make \033[36m<target>\033[0m\n"} /^[a-zA-Z_-]+:.*?##/ { printf "  \033[36m%-15s\033[0m %s\n", $$1, $$2 } /^##@/ { printf "\n\033[1m%s\033[0m\n", substr($$0, 5) } ' $(MAKEFILE_LIST)
 ##@ Development
 
+# Wire models come from the version of the Desire Store contract in go.mod.
+DESIRE_SPEC := github.com/openshift-hyperfleet/hyperfleet-desire-store-spec
+WIRE_DIR := pkg/desire/client/internal/wire
+.PHONY: generate
+# Resolve the generator and schema from their pinned modules even inside a consumer workspace.
+generate: export GOWORK := off
+generate: ## Generate private Desire Store wire types from the released OpenAPI schema
+	$(GO) mod download $(DESIRE_SPEC)
+	$(call gotool,oapi-codegen) --config $(WIRE_DIR)/config.yaml \
+		"$$($(GO) list -m -f '{{.Dir}}' $(DESIRE_SPEC))/schemas/desire-store/openapi.yaml"
+
 .PHONY: build
-build: ## Build the applier binary
+build: generate ## Build the applier binary
 	$(GO) build $(GOFLAGS) -ldflags "$(LDFLAGS)" -o $(BINARY_PATH) ./cmd
 
 .PHONY: run
@@ -63,7 +74,7 @@ run: build ## Run the applier service
 		--kubernetes-kube-config-path "$(KUBE_CONFIG_PATH)"
 
 .PHONY: test
-test: ## Run unit tests
+test: generate ## Run unit tests
 	$(GO) test -v -race -coverprofile=coverage.out ./...
 
 # Removal of -i to the setup-envtest command is intentional
@@ -95,14 +106,14 @@ fmt-check: ## Check if code is formatted
 	fi
 
 .PHONY: vet
-vet: ## Run go vet
+vet: generate ## Run go vet
 	$(GO) vet ./...
 
 .PHONY: go-vet
 go-vet: vet ## Alias for vet
 
 .PHONY: lint
-lint: ## Run golangci-lint
+lint: generate ## Run golangci-lint
 	$(GOLANGCI_LINT) run
 
 .PHONY: verify
@@ -114,7 +125,7 @@ lint-check: fmt-check vet ## Run static code analysis
 ##@ Dependencies
 
 .PHONY: tidy
-tidy: ## Tidy go.mod
+tidy: generate ## Tidy go.mod
 	$(GO) mod tidy
 
 .PHONY: tools

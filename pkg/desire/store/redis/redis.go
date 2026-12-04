@@ -538,6 +538,13 @@ type clusterRecord struct {
 	RedisKey string
 }
 
+// SyncPartition reads and decodes every desire type in one partition scan before
+// the elected leader starts its controllers. Later polls take fresh views.
+func (s *Store) SyncPartition(ctx context.Context, managementCluster string) error {
+	_, err := s.loadClusterRecords(ctx, managementCluster)
+	return err
+}
+
 // loadClusterRecords fetches and decodes all records for a management
 // cluster via SCAN + MGET, instead of one GET per key.
 func (s *Store) loadClusterRecords(ctx context.Context, managementCluster string) ([]clusterRecord, error) {

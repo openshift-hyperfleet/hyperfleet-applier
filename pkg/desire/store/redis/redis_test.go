@@ -52,6 +52,46 @@ func testIdentity(typ desire.DesireType, name string) desire.Identity {
 	}
 }
 
+func TestSyncPartitionReadsAllTypesInOneScan(t *testing.T) {
+	mr := miniredis.RunT(t)
+	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+	t.Cleanup(func() {
+		if err := rdb.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	if err := rdb.Ping(t.Context()).Err(); err != nil {
+		t.Fatal(err)
+	}
+	store := New(rdb)
+	for _, kind := range desire.AllTypes() {
+		key := redisKey(testIdentity(kind, "bootstrap"))
+		if err := mr.Set(key, `{}`); err != nil {
+			t.Fatal(err)
+		}
+	}
+	before := mr.CommandCount()
+	if err := store.SyncPartition(t.Context(), testCluster); err != nil {
+		t.Fatal(err)
+	}
+	if commands := mr.CommandCount() - before; commands != 2 {
+		t.Fatalf("bootstrap issued %d Redis commands for a single-page partition, want one SCAN and one MGET", commands)
+	}
+	// A malformed record of any type must hold the startup gate closed.
+	for _, kind := range desire.AllTypes() {
+		key := redisKey(testIdentity(kind, "bootstrap"))
+		if err := mr.Set(key, "{"); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.SyncPartition(t.Context(), testCluster); err == nil {
+			t.Fatalf("invalid %s record was skipped", kind)
+		}
+		if err := mr.Set(key, `{}`); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 func TestRedisStore_SpecStoreConformance(t *testing.T) {
 	conformance.RunSpecStoreSuite(t, func(t *testing.T) desire.SpecStore {
 		return newMiniStore(t)

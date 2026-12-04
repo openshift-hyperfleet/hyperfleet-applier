@@ -4,12 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"os/signal"
 	"strings"
 	"sync"
 	"syscall"
+	"time"
 
 	"github.com/go-logr/logr"
 	"github.com/google/uuid"
@@ -18,6 +20,7 @@ import (
 	"github.com/spf13/cobra"
 	"gopkg.in/yaml.v3"
 	"k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/util/wait"
 	k8sdiscovery "k8s.io/client-go/discovery"
 	discoverycache "k8s.io/client-go/discovery/cached/memory"
 	"k8s.io/client-go/dynamic"
@@ -219,14 +222,19 @@ func runServe(parent context.Context, cfg *config.Config) error {
 
 	pollInterval := cfg.PollInterval
 
-	leader, err := leadership.New(leaseClient, namespace, cfg.ManagementCluster, uuid.NewString(),
-		serial.New(
-			pollInterval,
-			applydesire.New(store, store, dyn, mapper, cfg.ManagementCluster),
-			deletedesire.New(store, store, dyn, mapper, cfg.ManagementCluster),
-		),
-		readdesire.New(store, store, dyn, mapper, cfg.ManagementCluster, pollInterval),
-	)
+	controllers := &partitionControllers{
+		interval: pollInterval,
+		syncPartition: func(ctx context.Context) error {
+			return store.SyncPartition(ctx, cfg.ManagementCluster)
+		},
+		runnables: []reconciler.Runnable{
+			serial.New(pollInterval,
+				applydesire.New(store, store, dyn, mapper, cfg.ManagementCluster),
+				deletedesire.New(store, store, dyn, mapper, cfg.ManagementCluster)),
+			readdesire.New(store, store, dyn, mapper, cfg.ManagementCluster, pollInterval),
+		},
+	}
+	leader, err := leadership.New(leaseClient, namespace, cfg.ManagementCluster, uuid.NewString(), controllers)
 	if err != nil {
 		return err
 	}
@@ -243,6 +251,50 @@ func runServe(parent context.Context, cfg *config.Config) error {
 		slog.Info("HyperFleet Applier stopped gracefully")
 	}
 	return err
+}
+
+// partitionControllers is started by the Lease leader. Both the serial and
+// informer loops must wait for the same complete initial partition read.
+type partitionControllers struct {
+	syncPartition func(context.Context) error
+	runnables     []reconciler.Runnable
+	interval      time.Duration
+}
+
+func (p *partitionControllers) Start(ctx context.Context) error {
+	if ctx.Err() != nil {
+		return nil
+	}
+	err := wait.PollUntilContextCancel(ctx, p.interval, true, func(ctx context.Context) (bool, error) {
+		err := p.syncPartition(ctx)
+		if err != nil && retryInitialPartitionRead(err) {
+			slog.WarnContext(ctx, "initial desire partition read will retry", "error", err)
+			return false, nil
+		}
+		return err == nil, err
+	})
+	if ctx.Err() != nil {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("initial desire partition read: %w", err)
+	}
+	return startRunnables(ctx, p.runnables)
+}
+
+// REST marks an exhausted temporary operation explicitly. Redis can also return
+// transport errors or transient server replies after its own retries are spent.
+func retryInitialPartitionRead(err error) bool {
+	var temporary interface{ Temporary() bool }
+	if errors.As(err, &temporary) && temporary.Temporary() {
+		return true
+	}
+	return errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) ||
+		errors.Is(err, syscall.ECONNREFUSED) || errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.EPIPE) ||
+		errors.Is(err, syscall.ENETUNREACH) || errors.Is(err, syscall.EHOSTUNREACH) ||
+		errors.Is(err, redisclient.ErrPoolTimeout) || redisclient.IsLoadingError(err) || redisclient.IsTryAgainError(err) ||
+		redisclient.IsClusterDownError(err) || redisclient.IsMasterDownError(err) || redisclient.IsMaxClientsError(err) ||
+		redisclient.IsReadOnlyError(err) || redisclient.IsNoReplicasError(err)
 }
 
 func newKubernetesClients(restConfig *rest.Config) (dynamic.Interface, meta.ResettableRESTMapper, error) {

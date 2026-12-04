@@ -2,6 +2,7 @@ package deletedesire
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"testing"
 	"time"
@@ -20,7 +21,8 @@ import (
 )
 
 const (
-	rbacGroup = "rbac.authorization.k8s.io"
+	rbacGroup      = "rbac.authorization.k8s.io"
+	configMapsType = "configmaps"
 )
 
 // completedDeleteSpecStore makes the re-check GetDeleteDesire report doneID as
@@ -42,6 +44,39 @@ func (s *completedDeleteSpecStore) GetDeleteDesire(
 		dd.Status = deleted(desire.Status{}, dd.Generation) // IsDeleted(dd.Status) == true
 	}
 	return dd, nil
+}
+
+// A lister may have collected some items before discovering that the last page failed.
+type partialDeleteList struct {
+	specLister
+	err     error
+	partial desire.DeleteDesire
+}
+
+func (s partialDeleteList) ListDeleteDesires(context.Context, string) ([]desire.DeleteDesire, error) {
+	return []desire.DeleteDesire{s.partial}, s.err
+}
+
+func TestIncompleteListCannotDeleteLocalObject(t *testing.T) {
+	store := memory.New()
+	cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "keep", Namespace: metav1.NamespaceDefault}}
+	dyn := newFakeDynamicClient(t, cm)
+	id := desire.Identity{ManagementCluster: "cluster-a", Type: desire.TypeDelete,
+		Resource: configMapsType, Namespace: cm.Namespace, Name: cm.Name}
+	record, err := store.CreateDeleteDesire(t.Context(), desire.DeleteDesire{Identity: id, Owner: "owner"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	failure := errors.New("final page unavailable")
+	status := &countingStatusStore{StatusStore: store}
+	r := New(partialDeleteList{specLister: store, partial: record, err: failure},
+		status, dyn, newTestMapper(), id.ManagementCluster)
+	if err := r.RunOnce(t.Context()); !errors.Is(err, failure) {
+		t.Fatalf("expected list failure, got %v", err)
+	}
+	if len(dyn.Actions()) != 0 || status.updateCalls != 0 {
+		t.Fatalf("incomplete list triggered Kubernetes actions %v or %d status writes", dyn.Actions(), status.updateCalls)
+	}
 }
 
 // countingStatusStore counts UpdateDeleteDesireStatus calls
@@ -114,7 +149,7 @@ func newTestMapper() meta.RESTMapper {
 	})
 	dm.AddSpecific(
 		schema.GroupVersionKind{Group: "", Version: "v1", Kind: "ConfigMap"},
-		schema.GroupVersionResource{Group: "", Version: "v1", Resource: "configmaps"},
+		schema.GroupVersionResource{Group: "", Version: "v1", Resource: configMapsType},
 		schema.GroupVersionResource{Group: "", Version: "v1", Resource: "configmap"},
 		meta.RESTScopeNamespace,
 	)
@@ -138,7 +173,6 @@ func TestDeleteRunOnce(t *testing.T) {
 	testMapper := newTestMapper()
 	testOwner := "test-owner"
 	testNamespace := "default"
-	configMapsType := "configmaps"
 	t.Run("DeletesNamespacedResourceSuccessfully", func(t *testing.T) {
 
 		testCtx := t.Context()
@@ -588,7 +622,7 @@ func TestDeleteRunOnce(t *testing.T) {
 			&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "cm-get-fails", Namespace: testNamespace}},
 		)
 		getErr := fmt.Errorf("simulated apiserver outage")
-		testDynamicClient.PrependReactor("get", "configmaps", func(k8stesting.Action) (bool, runtime.Object, error) {
+		testDynamicClient.PrependReactor("get", configMapsType, func(k8stesting.Action) (bool, runtime.Object, error) {
 			return true, nil, getErr
 		})
 

@@ -62,12 +62,38 @@ timings, failover, and deployment constraints are documented in
 |---------|-------------|
 | [`pkg/desire`](pkg/desire) | Desire types (`ApplyDesire`, `DeleteDesire`, `ReadDesire`), identity validation, `SpecStore` / `StatusStore` interfaces |
 | [`pkg/desire/store/memory`](pkg/desire/store/memory) | In-memory store for unit tests |
+| [`pkg/desire/client`](pkg/desire/client) | Partition-bound HTTPS client for the Desire Store v1 gateway |
 | [`pkg/desire/store/redis`](pkg/desire/store/redis) | Redis-backed store with WATCH/MULTI/EXEC CAS |
 | [`pkg/desire/store/conformance`](pkg/desire/store/conformance) | Shared conformance suite exercised by both backends |
 
 ```bash
 go get github.com/openshift-hyperfleet/hyperfleet-applier
 ```
+
+### Remote Desire Store client
+
+Construct `client.New(client.Config{GatewayURL: origin, Partition: partition, TokenFile: tokenPath, CABundleFile: caPath})`
+with the registered partition's HTTPS origin, management-cluster projected service-account token, and dedicated gateway
+CA bundle. Call `Close` on shutdown. The client reads the token on every HTTP attempt. Roll the process after a CA
+bundle update so the replacement transport loads the new roots. Certificate and reachability failures are available
+through `errors.Is(err, client.ErrCertificate)` and `errors.Is(err, client.ErrUnreachable)`.
+Each GET accepts up to 8 MiB of decompressed JSON by default. Set `Config.MaxResponseBytes` to size this local
+limit for your records and list pages. A page that exceeds the limit leaves the previous complete view in place.
+
+Call `SyncPartition` under the leader context before starting reconciliation. Each pass calls `ListReferences` afresh
+for each type. A failed list returns an error and preserves `LastComplete`. Use Read references' target versions for
+watch selection. GET the current Apply or Delete record immediately before acting. Send the resulting status with that
+record's version and stamp conditions with its generation. Read status is unversioned. A lost PUT response triggers a
+readback. A matching status confirms success. If the status differs, observe the current record again before writing because
+the v1 contract can reuse the same version after recreation.
+
+The service process currently selects Redis. [HYPERFLEET-1839](https://redhat.atlassian.net/browse/HYPERFLEET-1839)
+integrates reference lists into the controllers. A conformance harness running against the service directly supplies its
+test Wristband through its own gateway fixture and may read back a successful status PUT to obtain the updated record.
+
+Run `make generate` to build the private wire models from the pinned spec. For an external Go test module, check out the
+Applier revision, run `make generate` there, then include both modules in a temporary Go workspace with
+`go work init . /path/to/hyperfleet-applier` from the test module. The normal Applier build and test targets run generation.
 
 ## Documentation
 

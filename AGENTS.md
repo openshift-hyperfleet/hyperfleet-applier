@@ -12,7 +12,7 @@ mission and how this fits with Sentinel/Adapter/the API).
 Run `make help` for the full target list (build, test, lint, fmt, tidy, etc.). Notes that aren't
 obvious from that listing:
 
-- Run a single test: `go test ./pkg/desire/... -run TestName -v`.
+- On a fresh checkout, run `make generate` before direct Go tests such as `go test ./pkg/desire/... -run TestName -v`.
 - `make test-envtest` runs the `envtest`-tagged tests
   against a real
   kube-apiserver via `sigs.k8s.io/controller-runtime/pkg/envtest`. These are excluded from the
