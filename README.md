@@ -91,9 +91,9 @@ The service process currently selects Redis. [HYPERFLEET-1839](https://redhat.at
 integrates reference lists into the controllers. A conformance harness running against the service directly supplies its
 test Wristband through its own gateway fixture and may read back a successful status PUT to obtain the updated record.
 
-Run `make generate` to build the private wire models from the pinned spec. For an external Go test module, check out the
-Applier revision, run `make generate` there, then include both modules in a temporary Go workspace with
-`go work init . /path/to/hyperfleet-applier` from the test module. The normal Applier build and test targets run generation.
+Import `github.com/openshift-hyperfleet/hyperfleet-applier/pkg/desire/client` directly from the Applier Go module.
+In this repository, `make test` also generates models from the pinned Desire Store OpenAPI spec and tests the
+client against those models.
 
 ## Documentation
 

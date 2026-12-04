@@ -12,7 +12,6 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/client-go/tools/cache"
-	"k8s.io/client-go/util/workqueue"
 
 	"github.com/openshift-hyperfleet/hyperfleet-applier/pkg/desire"
 	"github.com/openshift-hyperfleet/hyperfleet-applier/pkg/desire/client"
@@ -543,9 +542,8 @@ func TestProcessNextWorkItem_SuccessForgetsKey(t *testing.T) {
 
 	c := New(store, store, newFakeDynamicClient(t), newTestMapper(), testManagementCluster, time.Hour)
 	seedInformer(c, id, newLister(t, configMapGVR, obj), true)
-	queue := workqueue.NewTypedRateLimitingQueue(workqueue.DefaultTypedControllerRateLimiter[desire.Identity]())
+	queue := c.queue
 	defer queue.ShutDown()
-	c.queue = queue
 
 	// Simulate a prior failed attempt so Forget's effect (resetting the
 	// backoff counter) is actually observable, instead of trivially true.
@@ -571,9 +569,8 @@ func TestProcessNextWorkItem_ContextCanceledForgetsKey(t *testing.T) {
 	failing := &getErroringStatusStore{statusStore: memory.New(), err: context.Canceled}
 
 	c := New(memory.New(), failing, newFakeDynamicClient(t), newTestMapper(), testManagementCluster, time.Hour)
-	queue := workqueue.NewTypedRateLimitingQueue(workqueue.DefaultTypedControllerRateLimiter[desire.Identity]())
+	queue := c.queue
 	defer queue.ShutDown()
-	c.queue = queue
 	queue.Add(id)
 
 	c.processNextWorkItem(ctx)
@@ -592,9 +589,8 @@ func TestProcessNextWorkItem_GenericErrorRetries(t *testing.T) {
 	failing := &getErroringStatusStore{statusStore: memory.New(), err: errors.New("backend unavailable")}
 
 	c := New(memory.New(), failing, newFakeDynamicClient(t), newTestMapper(), testManagementCluster, time.Hour)
-	queue := workqueue.NewTypedRateLimitingQueue(workqueue.DefaultTypedControllerRateLimiter[desire.Identity]())
+	queue := c.queue
 	defer queue.ShutDown()
-	c.queue = queue
 	queue.Add(id)
 
 	c.processNextWorkItem(ctx)
@@ -618,9 +614,8 @@ func TestProcessNextWorkItem_UpdateFailureRetries(t *testing.T) {
 
 	c := New(base, failing, newFakeDynamicClient(t), newTestMapper(), testManagementCluster, time.Hour)
 	seedInformer(c, id, newLister(t, configMapGVR, obj), true)
-	queue := workqueue.NewTypedRateLimitingQueue(workqueue.DefaultTypedControllerRateLimiter[desire.Identity]())
+	queue := c.queue
 	defer queue.ShutDown()
-	c.queue = queue
 	queue.Add(id)
 
 	if !c.processNextWorkItem(ctx) {
@@ -642,9 +637,8 @@ func TestPendingReadRecoversAfterClientRetryExhaustion(t *testing.T) {
 	seedReadDesire(t, base, id, "owner")
 	c := New(base, &getErroringStatusStore{statusStore: base, err: client.ErrRetryExhausted},
 		newFakeDynamicClient(t), newTestMapper(), testManagementCluster, time.Hour)
-	queue := workqueue.NewTypedRateLimitingQueue(workqueue.DefaultTypedControllerRateLimiter[desire.Identity]())
+	queue := c.queue
 	defer queue.ShutDown()
-	c.queue = queue
 	queue.Add(id)
 	require.True(t, c.processNextWorkItem(t.Context()))
 	require.Equal(t, 1, queue.NumRequeues(id))

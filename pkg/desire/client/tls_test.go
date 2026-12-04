@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -85,7 +86,7 @@ func TestRestartActivelyUsesDistributedRoots(t *testing.T) {
 		clock.install(c)
 		return c
 	}
-	check := func(c *Client, want error) {
+	check := func(c *Client, want error) error {
 		t.Helper()
 		c.http.CloseIdleConnections() // Force a fresh handshake, including between two leaves at the same origin.
 		_, err := c.ListReferences(t.Context(), desire.TypeRead)
@@ -94,6 +95,7 @@ func TestRestartActivelyUsesDistributedRoots(t *testing.T) {
 		} else {
 			require.ErrorIs(t, err, want)
 		}
+		return err
 	}
 	bundle(t, cfg.CABundleFile, a.root)
 	first := start()
@@ -114,10 +116,17 @@ func TestRestartActivelyUsesDistributedRoots(t *testing.T) {
 	serving.Store(newLeaf)
 	check(retired, nil)
 	serving.Store(b.leaf(t, "192.0.2.1"))
-	check(retired, ErrCertificate)
+	err := check(retired, ErrCertificate)
+	var verification *tls.CertificateVerificationError
+	var mismatch x509.HostnameError
+	require.ErrorAs(t, err, &verification)
+	require.ErrorAs(t, err, &mismatch)
+	require.NotErrorIs(t, err, ErrUnreachable)
 	require.EqualValues(t, 4, accepted.Load())
 	gateway.Close()
-	check(retired, ErrUnreachable)
+	err = check(retired, ErrUnreachable)
+	require.ErrorIs(t, err, syscall.ECONNREFUSED)
+	require.ErrorIs(t, err, ErrRetryExhausted)
 }
 
 func TestHTTPSConfigurationFailsClosed(t *testing.T) {

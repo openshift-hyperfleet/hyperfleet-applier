@@ -242,7 +242,12 @@ func TestUncertainStatusWrite(t *testing.T) {
 				require.Equal(t, []string{http.MethodPut, http.MethodGet}, requests)
 			case superseded:
 				require.ErrorIs(t, err, desire.ErrNotFound)
-				require.Len(t, requests, 2)
+				var readback *HTTPError
+				require.ErrorAs(t, err, &readback)
+				require.Equal(t, http.StatusNotFound, readback.Status)
+				require.ErrorContains(t, err, "desire store HTTP 502")
+				require.ErrorContains(t, err, "desire store HTTP 404 "+notFoundCode)
+				require.Equal(t, []string{http.MethodPut, http.MethodGet}, requests)
 			case explicitConflict:
 				require.ErrorIs(t, err, desire.ErrVersionConflict)
 				require.Len(t, requests, 1)

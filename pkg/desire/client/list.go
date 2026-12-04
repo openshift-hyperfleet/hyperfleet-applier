@@ -11,7 +11,6 @@ import (
 	"sync"
 
 	"github.com/openshift-hyperfleet/hyperfleet-applier/pkg/desire"
-	"github.com/openshift-hyperfleet/hyperfleet-applier/pkg/desire/client/internal/wire"
 )
 
 // Reference is the complete list item. Only a GET can supply content, generation and status.
@@ -19,6 +18,18 @@ type Reference struct {
 	Identity      desire.Identity
 	TargetVersion string
 	Version       int64
+}
+
+// referenceFields are shared by list items and full records. Pointers distinguish
+// a missing group or namespace from the valid empty string for a core or cluster-scoped resource.
+type referenceFields struct {
+	Group         *string           `json:"group"`
+	Namespace     *string           `json:"namespace"`
+	Type          desire.DesireType `json:"type"`
+	Resource      string            `json:"resource"`
+	Name          string            `json:"name"`
+	TargetVersion string            `json:"target_version"`
+	Version       int64             `json:"version"`
 }
 
 type view struct {
@@ -71,7 +82,10 @@ func (c *Client) ListReferences(ctx context.Context, kind desire.DesireType) ([]
 		if err != nil {
 			return nil, err
 		}
-		var page wire.DesireList
+		var page struct {
+			Items      []referenceFields `json:"items"`
+			NextCursor json.RawMessage   `json:"next_cursor"`
+		}
 		if err := json.Unmarshal(data, &page); err != nil {
 			return nil, fmt.Errorf("decode desire list: %w", err)
 		}
@@ -104,8 +118,8 @@ func (c *Client) ListReferences(ctx context.Context, kind desire.DesireType) ([]
 	return refs, nil
 }
 
-func (c *Client) reference(kind desire.DesireType, item wire.DesireReference) (Reference, error) {
-	if item.Group == nil || item.Namespace == nil || item.Type != wire.DesireType(kind) ||
+func (c *Client) reference(kind desire.DesireType, item referenceFields) (Reference, error) {
+	if item.Group == nil || item.Namespace == nil || item.Type != kind ||
 		item.Version < 1 || (kind == desire.TypeRead) != (item.TargetVersion != "") {
 		return Reference{}, errors.New("invalid fields in desire reference")
 	}

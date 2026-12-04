@@ -12,40 +12,51 @@ import (
 	"k8s.io/apimachinery/pkg/conversion"
 
 	"github.com/openshift-hyperfleet/hyperfleet-applier/pkg/desire"
-	"github.com/openshift-hyperfleet/hyperfleet-applier/pkg/desire/client/internal/wire"
 )
+
+type recordResponse struct {
+	referenceFields
+	ID          string          `json:"id"`
+	Owner       string          `json:"owner"`
+	ResourceID  string          `json:"resource_id"`
+	KubeContent json.RawMessage `json:"kubeContent"`
+	Status      json.RawMessage `json:"status"`
+	Generation  int64           `json:"generation"`
+}
 
 func object(data json.RawMessage) bool {
 	trimmed := bytes.TrimSpace(data)
 	return len(trimmed) > 0 && trimmed[0] == '{'
 }
 
-func (o *operation) record(ctx context.Context, path string, id desire.Identity) (wire.Desire, error) {
+func (o *operation) record(ctx context.Context, path string, id desire.Identity) (recordResponse, error) {
 	data, err := o.get(ctx, path)
 	if err != nil {
-		return wire.Desire{}, err
+		return recordResponse{}, err
 	}
-	var d wire.Desire
+	var d recordResponse
 	if err := json.Unmarshal(data, &d); err != nil {
-		return wire.Desire{}, fmt.Errorf("decode desire: %w", err)
+		return recordResponse{}, fmt.Errorf("decode desire: %w", err)
 	}
-	if d.Id != identifier(id) || d.Type != wire.DesireType(id.Type) || d.Group == nil || *d.Group != id.Group ||
+	if d.ID != identifier(id) || d.Type != id.Type || d.Group == nil || *d.Group != id.Group ||
 		d.Namespace == nil || *d.Namespace != id.Namespace || d.Resource != id.Resource || d.Name != id.Name {
-		return wire.Desire{}, errors.New("desire GET returned a different or incomplete identity")
+		return recordResponse{}, errors.New("desire GET returned a different or incomplete identity")
 	}
-	if d.Version < 1 || d.Generation < 1 || d.Owner == "" || d.ResourceId == "" ||
+	if d.Version < 1 || d.Generation < 1 || d.Owner == "" || d.ResourceID == "" ||
 		(id.Type == desire.TypeRead) != (d.TargetVersion != "") ||
 		(id.Type == desire.TypeApply) != (d.KubeContent != nil) ||
 		(d.KubeContent != nil && !object(d.KubeContent)) || (d.Status != nil && !object(d.Status)) {
-		return wire.Desire{}, errors.New("invalid desire GET record")
+		return recordResponse{}, errors.New("invalid desire GET record")
 	}
 	return d, nil
 }
 
-func (c *Client) get(ctx context.Context, id desire.Identity, kind desire.DesireType, status any) (wire.Desire, error) {
+func (c *Client) get(
+	ctx context.Context, id desire.Identity, kind desire.DesireType, status any,
+) (recordResponse, error) {
 	path, err := c.path(id, kind)
 	if err != nil {
-		return wire.Desire{}, err
+		return recordResponse{}, err
 	}
 	d, err := c.operation().record(ctx, path, id)
 	if err == nil && d.Status != nil {
@@ -60,7 +71,7 @@ func (c *Client) GetApplyDesire(ctx context.Context, id desire.Identity) (desire
 	if err != nil {
 		return desire.ApplyDesire{}, err
 	}
-	return desire.ApplyDesire{Identity: id, Owner: d.Owner, OriginID: d.ResourceId, Generation: d.Generation,
+	return desire.ApplyDesire{Identity: id, Owner: d.Owner, OriginID: d.ResourceID, Generation: d.Generation,
 		Version: d.Version, Status: status, Spec: desire.ApplySpec{KubeContent: d.KubeContent}}, nil
 }
 
@@ -70,7 +81,7 @@ func (c *Client) GetDeleteDesire(ctx context.Context, id desire.Identity) (desir
 	if err != nil {
 		return desire.DeleteDesire{}, err
 	}
-	return desire.DeleteDesire{Identity: id, Owner: d.Owner, OriginID: d.ResourceId, Generation: d.Generation,
+	return desire.DeleteDesire{Identity: id, Owner: d.Owner, OriginID: d.ResourceID, Generation: d.Generation,
 		Version: d.Version, Status: status}, nil
 }
 
@@ -80,7 +91,7 @@ func (c *Client) GetReadDesire(ctx context.Context, id desire.Identity) (desire.
 	if err != nil {
 		return desire.ReadDesire{}, err
 	}
-	return desire.ReadDesire{Identity: id, Owner: d.Owner, OriginID: d.ResourceId, Generation: d.Generation,
+	return desire.ReadDesire{Identity: id, Owner: d.Owner, OriginID: d.ResourceID, Generation: d.Generation,
 		Version: d.Version, Status: status, TargetVersion: d.TargetVersion}, nil
 }
 
@@ -133,7 +144,10 @@ func (c *Client) write(
 	if err != nil {
 		return err
 	}
-	body, err := json.Marshal(wire.StatusWrite{Status: content, Version: version})
+	body, err := json.Marshal(struct {
+		Status  json.RawMessage `json:"status"`
+		Version int64           `json:"version,omitempty"`
+	}{Status: content, Version: version})
 	if err != nil {
 		return err
 	}
@@ -152,7 +166,7 @@ func (c *Client) write(
 		}
 		d, err := op.record(ctx, path, id)
 		if err != nil {
-			return err
+			return fmt.Errorf("read back status after uncertain PUT (%v): %w", putErr, err)
 		}
 		if statusMatches(d.Status, content) {
 			return nil

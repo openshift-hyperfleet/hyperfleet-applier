@@ -75,7 +75,7 @@ run: build ## Run the applier service
 
 .PHONY: test
 test: generate ## Run unit tests
-	$(GO) test -v -race -coverprofile=coverage.out ./...
+	$(GO) test -v -race -coverprofile=coverage.out ./... ./pkg/desire/client/testdata/contract
 
 # Removal of -i to the setup-envtest command is intentional
 # If we run this envtest in CI, we want to load them from the $(PWD)/bin since we don't have access to the home directory.

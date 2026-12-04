@@ -276,10 +276,19 @@ func TestRetryClassification(t *testing.T) {
 				require.NoError(t, err)
 				require.Equal(t, 2, count)
 			} else {
-				require.Error(t, err)
+				require.EqualError(t, err, fmt.Sprintf("desire store HTTP %d", status))
 				require.Equal(t, 1, count)
 			}
 		})
+	}
+}
+
+func TestConnectionErrorMasksAttemptCancellation(t *testing.T) {
+	for _, cause := range []error{context.Canceled, context.DeadlineExceeded} {
+		err := connectionError(fmt.Errorf("transport: %w", cause))
+		require.ErrorIs(t, err, ErrUnreachable)
+		require.NotErrorIs(t, err, cause)
+		require.ErrorContains(t, err, cause.Error())
 	}
 }
 

@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log/slog"
 	"math"
 	"net/http"
 	"os"
@@ -18,7 +17,6 @@ import (
 	"time"
 
 	"github.com/openshift-hyperfleet/hyperfleet-applier/pkg/desire"
-	"github.com/openshift-hyperfleet/hyperfleet-applier/pkg/desire/client/internal/wire"
 )
 
 const (
@@ -47,6 +45,9 @@ type HTTPError struct {
 }
 
 func (e *HTTPError) Error() string {
+	if e.Code == "" {
+		return fmt.Sprintf("desire store HTTP %d", e.Status)
+	}
 	return fmt.Sprintf("desire store HTTP %d %s", e.Status, e.Code)
 }
 
@@ -181,11 +182,14 @@ func (o *operation) attempt(ctx context.Context, method, path string, payload []
 func connectionError(err error) error {
 	var certificate *tls.CertificateVerificationError
 	if errors.As(err, &certificate) {
-		return fmt.Errorf("%w: %v", ErrCertificate, certificate.Err)
+		return fmt.Errorf("%w: %w", ErrCertificate, certificate)
 	}
-	// A per-attempt timeout must not look like cancellation of the caller's
-	// context: the Read controller forgets canceled work instead of requeuing it.
-	return fmt.Errorf("%w: %v", ErrUnreachable, err)
+	// attempt returns the parent context error when the caller cancels. Keep
+	// transport-local cancellation out of the chain so the Read worker requeues it.
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+		return fmt.Errorf("%w: %v", ErrUnreachable, err)
+	}
+	return fmt.Errorf("%w: %w", ErrUnreachable, err)
 }
 
 func (c *Client) roundTrip(ctx context.Context, method, path string, payload []byte) ([]byte, error) {
@@ -210,11 +214,7 @@ func (c *Client) roundTrip(ctx context.Context, method, path string, payload []b
 	if err != nil {
 		return nil, connectionError(err)
 	}
-	defer func() {
-		if closeErr := resp.Body.Close(); closeErr != nil {
-			slog.DebugContext(ctx, "close desire store response", "error", closeErr)
-		}
-	}()
+	defer resp.Body.Close() //nolint:errcheck // Closing the response body cannot change the HTTP outcome.
 	if resp.StatusCode == http.StatusTooManyRequests {
 		c.limit(resp.Header.Get("Retry-After"))
 	}
@@ -223,7 +223,9 @@ func (c *Client) roundTrip(ctx context.Context, method, path string, payload []b
 		want = http.StatusNoContent
 	}
 	if resp.StatusCode != want {
-		var problem wire.ProblemDetails
+		var problem struct {
+			Code string `json:"code"`
+		}
 		// The gateway may omit the body entirely. Never log an arbitrary error body.
 		if decodeErr := json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(&problem); decodeErr != nil {
 			return nil, &HTTPError{Status: resp.StatusCode}
