@@ -126,12 +126,26 @@ func identifier(id desire.Identity) string {
 	return strings.Join([]string{string(id.Type), id.Group, id.Resource, id.Namespace, id.Name}, ":")
 }
 
+// errNotAddressable reports an identity this partition-bound client cannot
+// turn into a record path: a foreign partition, a missing name, or a
+// malformed identity of another desire type.
+var errNotAddressable = errors.New("desire identity must name an object of the requested type in the bound partition")
+
 func (c *Client) path(id desire.Identity, kind desire.DesireType) (string, error) {
-	if id.ManagementCluster != c.partition || id.Type != kind || id.Name == "" {
-		return "", errors.New("desire identity must name an object of the requested type in the bound partition")
+	if id.ManagementCluster != c.partition || id.Name == "" {
+		return "", errNotAddressable
 	}
 	if err := id.Validate(); err != nil {
-		return "", err
+		if id.Type == kind {
+			return "", err
+		}
+		return "", errNotAddressable
+	}
+	if id.Type != kind {
+		// The identity is valid but names a record of another desire type.
+		// The service routes by the identity, so this operation treats that
+		// record as absent rather than reading or writing it.
+		return "", desire.ErrNotFound
 	}
 	return c.collection + "/" + url.PathEscape(identifier(id)), nil
 }

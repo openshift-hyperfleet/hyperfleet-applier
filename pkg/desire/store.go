@@ -76,7 +76,8 @@ type SpecStore interface {
 	CreateApplyDesire(ctx context.Context, d ApplyDesire) (ApplyDesire, error)
 
 	// GetApplyDesire retrieves a previously created ApplyDesire.
-	// Returns ErrNotFound if the desire doesn't exist.
+	// Returns ErrNotFound if no ApplyDesire exists for the identity,
+	// including when it names a desire of another type.
 	GetApplyDesire(ctx context.Context, id Identity) (ApplyDesire, error)
 
 	// UpdateApplyDesireSpec updates the Spec of an ApplyDesire and preserves
@@ -93,6 +94,8 @@ type SpecStore interface {
 
 	// DeleteApplyDesire removes an ApplyDesire.
 	// Requires exact Version match and owner.
+	// Returns ErrNotFound if no ApplyDesire exists for the identity,
+	// including when it names a desire of another type.
 	DeleteApplyDesire(ctx context.Context, id Identity, owner string, version int64) error
 
 	// CreateDeleteDesire creates a DeleteDesire and removes any sibling
@@ -102,11 +105,14 @@ type SpecStore interface {
 	CreateDeleteDesire(ctx context.Context, d DeleteDesire) (DeleteDesire, error)
 
 	// GetDeleteDesire retrieves a previously created DeleteDesire.
-	// Returns ErrNotFound if the desire doesn't exist.
+	// Returns ErrNotFound if no DeleteDesire exists for the identity,
+	// including when it names a desire of another type.
 	GetDeleteDesire(ctx context.Context, id Identity) (DeleteDesire, error)
 
 	// DeleteDeleteDesire removes a DeleteDesire.
 	// Requires exact Version match and owner.
+	// Returns ErrNotFound if no DeleteDesire exists for the identity,
+	// including when it names a desire of another type.
 	DeleteDeleteDesire(ctx context.Context, id Identity, owner string, version int64) error
 
 	// CreateReadDesire creates a ReadDesire.
@@ -115,11 +121,14 @@ type SpecStore interface {
 	CreateReadDesire(ctx context.Context, d ReadDesire) (ReadDesire, error)
 
 	// GetReadDesire retrieves a previously created ReadDesire.
-	// Returns ErrNotFound if the desire doesn't exist.
+	// Returns ErrNotFound if no ReadDesire exists for the identity,
+	// including when it names a desire of another type.
 	GetReadDesire(ctx context.Context, id Identity) (ReadDesire, error)
 
 	// DeleteReadDesire removes a ReadDesire.
 	// Requires exact Version match and owner.
+	// Returns ErrNotFound if no ReadDesire exists for the identity,
+	// including when it names a desire of another type.
 	DeleteReadDesire(ctx context.Context, id Identity, owner string, version int64) error
 
 	// ListApplyDesires returns all ApplyDesires for a given management cluster.
@@ -139,30 +148,39 @@ type SpecStore interface {
 // Updates do not check ownership; version rules are per method.
 type StatusStore interface {
 	// GetApplyDesire retrieves an ApplyDesire including its status.
-	// Returns ErrNotFound if the desire doesn't exist.
+	// Returns ErrNotFound if no ApplyDesire exists for the identity,
+	// including when it names a desire of another type.
 	GetApplyDesire(ctx context.Context, id Identity) (ApplyDesire, error)
 
 	// UpdateApplyDesireStatus updates only Status (and the CAS Version), leaving
 	// Spec and Generation unchanged.
 	// Requires exact Version match; returns ErrVersionConflict if stale.
+	// Returns ErrNotFound if no ApplyDesire exists for the identity,
+	// including when it names a desire of another type.
 	// Does not check ownership.
 	UpdateApplyDesireStatus(ctx context.Context, id Identity, status Status, version int64) (ApplyDesire, error)
 
 	// GetDeleteDesire retrieves a DeleteDesire including its status.
-	// Returns ErrNotFound if the desire doesn't exist.
+	// Returns ErrNotFound if no DeleteDesire exists for the identity,
+	// including when it names a desire of another type.
 	GetDeleteDesire(ctx context.Context, id Identity) (DeleteDesire, error)
 
 	// UpdateDeleteDesireStatus updates only the Status field of a DeleteDesire.
 	// Requires exact Version match; returns ErrVersionConflict if stale.
+	// Returns ErrNotFound if no DeleteDesire exists for the identity,
+	// including when it names a desire of another type.
 	// Does not check ownership.
 	UpdateDeleteDesireStatus(ctx context.Context, id Identity, status Status, version int64) (DeleteDesire, error)
 
 	// GetReadDesire retrieves a ReadDesire including its status.
-	// Returns ErrNotFound if the desire doesn't exist.
+	// Returns ErrNotFound if no ReadDesire exists for the identity,
+	// including when it names a desire of another type.
 	GetReadDesire(ctx context.Context, id Identity) (ReadDesire, error)
 
 	// UpdateReadDesireStatus updates ReadDesire status, optionally including
 	// KubeContent. It does not check ownership or advance Version.
+	// Returns ErrNotFound if no ReadDesire exists for the identity,
+	// including when it names a desire of another type.
 	UpdateReadDesireStatus(ctx context.Context, id Identity, status ReadStatus) (ReadDesire, error)
 }
 

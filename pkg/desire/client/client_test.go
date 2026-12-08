@@ -25,11 +25,12 @@ import (
 )
 
 const (
-	itemsField   = "items"
-	codeField    = "code"
-	notFoundCode = "HYPERFLEET-NTF-001"
-	partition    = "cluster-a"
-	cursor       = "key+/=?&"
+	itemsField     = "items"
+	codeField      = "code"
+	notFoundCode   = "HYPERFLEET-NTF-001"
+	partition      = "cluster-a"
+	otherPartition = "other"
+	cursor         = "key+/=?&"
 )
 
 func bundle(t *testing.T, path string, certs ...*x509.Certificate) {
@@ -386,7 +387,7 @@ func TestRecordAbsenceAndPartitionIsolation(t *testing.T) {
 		require.Equal(t, value == notFoundCode, errors.Is(err, desire.ErrNotFound))
 	}
 	initial := requests
-	id.ManagementCluster = "other"
+	id.ManagementCluster = otherPartition
 	_, err := c.GetApplyDesire(t.Context(), id)
 	require.Error(t, err)
 	require.Equal(t, initial, requests)
@@ -394,4 +395,100 @@ func TestRecordAbsenceAndPartitionIsolation(t *testing.T) {
 	_, err = c.ListReferences(t.Context(), desire.TypeRead)
 	require.Error(t, err)
 	require.Equal(t, initial, requests)
+}
+
+func TestWrongTypeIdentityIsNotFoundWithoutRequest(t *testing.T) {
+	var requests int
+	c, _ := fixture(t, func(w http.ResponseWriter, _ *http.Request) {
+		requests++
+		w.WriteHeader(http.StatusNotFound)
+		sendJSON(w, map[string]string{codeField: notFoundCode})
+	})
+	base := identity(desire.TypeApply, "typed-guard")
+	calls := []struct {
+		name string
+		run  func(id desire.Identity) error
+		want desire.DesireType
+	}{
+		{name: "GetApplyDesire", want: desire.TypeApply, run: func(id desire.Identity) error {
+			_, err := c.GetApplyDesire(t.Context(), id)
+			return err
+		}},
+		{name: "GetDeleteDesire", want: desire.TypeDelete, run: func(id desire.Identity) error {
+			_, err := c.GetDeleteDesire(t.Context(), id)
+			return err
+		}},
+		{name: "GetReadDesire", want: desire.TypeRead, run: func(id desire.Identity) error {
+			_, err := c.GetReadDesire(t.Context(), id)
+			return err
+		}},
+		{name: "WriteApplyStatus", want: desire.TypeApply, run: func(id desire.Identity) error {
+			return c.WriteApplyStatus(t.Context(), id, desire.Status{}, 1)
+		}},
+		{name: "WriteDeleteStatus", want: desire.TypeDelete, run: func(id desire.Identity) error {
+			return c.WriteDeleteStatus(t.Context(), id, desire.Status{}, 1)
+		}},
+		{name: "WriteReadStatus", want: desire.TypeRead, run: func(id desire.Identity) error {
+			return c.WriteReadStatus(t.Context(), id, desire.ReadStatus{})
+		}},
+	}
+	for _, call := range calls {
+		for _, kind := range desire.AllTypes() {
+			if kind == call.want {
+				continue
+			}
+			t.Run(call.name+" with "+string(kind)+" identity", func(t *testing.T) {
+				id := base
+				id.Type = kind
+				require.ErrorIs(t, call.run(id), desire.ErrNotFound)
+			})
+		}
+	}
+	require.Zero(t, requests, "a wrong-type identity must not reach the gateway")
+}
+
+func TestPathGuardKeepsOtherIdentityErrors(t *testing.T) {
+	var requests int
+	c, _ := fixture(t, func(w http.ResponseWriter, _ *http.Request) {
+		requests++
+		w.WriteHeader(http.StatusNotFound)
+		sendJSON(w, map[string]string{codeField: notFoundCode})
+	})
+	valid := identity(desire.TypeApply, "typed-guard")
+	cases := []struct {
+		name string
+		id   desire.Identity
+	}{
+		{"wrong partition", func() desire.Identity { id := valid; id.ManagementCluster = otherPartition; return id }()},
+		{"missing name", func() desire.Identity { id := valid; id.Name = ""; return id }()},
+		{"wrong partition with mismatched type", func() desire.Identity {
+			id := valid
+			id.ManagementCluster = otherPartition
+			id.Type = desire.TypeRead
+			return id
+		}()},
+		{"missing name with mismatched type", func() desire.Identity {
+			id := valid
+			id.Name = ""
+			id.Type = desire.TypeRead
+			return id
+		}()},
+		{"malformed matching identity", func() desire.Identity { id := valid; id.Resource = "-bad-"; return id }()},
+		{"empty type", func() desire.Identity { id := valid; id.Type = ""; return id }()},
+		{"unknown type", func() desire.Identity { id := valid; id.Type = "bogus"; return id }()},
+		{"malformed other-type identity", func() desire.Identity {
+			id := valid
+			id.Type = desire.TypeDelete
+			id.Resource = "-bad-"
+			return id
+		}()},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := c.GetApplyDesire(t.Context(), tc.id)
+			require.Error(t, err)
+			require.NotErrorIs(t, err, desire.ErrNotFound)
+		})
+	}
+	require.Zero(t, requests, "a rejected identity must not reach the gateway")
 }
