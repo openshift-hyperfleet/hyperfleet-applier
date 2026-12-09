@@ -87,6 +87,8 @@ type SpecStore interface {
 	// The owner argument is checked against the record's Owner; it does not
 	// change ownership.
 	// Requires exact Version match; returns ErrVersionConflict if stale.
+	// Returns ErrNotFound if no ApplyDesire exists for the identity,
+	// including when it names a desire of another type.
 	// Returns ErrOwnerConflict if called by a different owner.
 	UpdateApplyDesireSpec(
 		ctx context.Context, id Identity, spec ApplySpec, owner string, version int64,

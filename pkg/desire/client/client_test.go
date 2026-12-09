@@ -455,28 +455,35 @@ func TestPathGuardKeepsOtherIdentityErrors(t *testing.T) {
 		sendJSON(w, map[string]string{codeField: notFoundCode})
 	})
 	valid := identity(desire.TypeApply, "typed-guard")
+	// want is the guard error each case keeps; nil means the case keeps
+	// Identity.Validate's detailed error instead.
 	cases := []struct {
 		name string
+		want error
 		id   desire.Identity
 	}{
-		{"wrong partition", func() desire.Identity { id := valid; id.ManagementCluster = otherPartition; return id }()},
-		{"missing name", func() desire.Identity { id := valid; id.Name = ""; return id }()},
-		{"wrong partition with mismatched type", func() desire.Identity {
+		{"wrong partition", errNotAddressable, func() desire.Identity {
+			id := valid
+			id.ManagementCluster = otherPartition
+			return id
+		}()},
+		{"missing name", errNotAddressable, func() desire.Identity { id := valid; id.Name = ""; return id }()},
+		{"wrong partition with mismatched type", errNotAddressable, func() desire.Identity {
 			id := valid
 			id.ManagementCluster = otherPartition
 			id.Type = desire.TypeRead
 			return id
 		}()},
-		{"missing name with mismatched type", func() desire.Identity {
+		{"missing name with mismatched type", errNotAddressable, func() desire.Identity {
 			id := valid
 			id.Name = ""
 			id.Type = desire.TypeRead
 			return id
 		}()},
-		{"malformed matching identity", func() desire.Identity { id := valid; id.Resource = "-bad-"; return id }()},
-		{"empty type", func() desire.Identity { id := valid; id.Type = ""; return id }()},
-		{"unknown type", func() desire.Identity { id := valid; id.Type = "bogus"; return id }()},
-		{"malformed other-type identity", func() desire.Identity {
+		{"malformed matching identity", nil, func() desire.Identity { id := valid; id.Resource = "-bad-"; return id }()},
+		{"empty type", errNotAddressable, func() desire.Identity { id := valid; id.Type = ""; return id }()},
+		{"unknown type", errNotAddressable, func() desire.Identity { id := valid; id.Type = "bogus"; return id }()},
+		{"malformed other-type identity", errNotAddressable, func() desire.Identity {
 			id := valid
 			id.Type = desire.TypeDelete
 			id.Resource = "-bad-"
@@ -488,6 +495,13 @@ func TestPathGuardKeepsOtherIdentityErrors(t *testing.T) {
 			_, err := c.GetApplyDesire(t.Context(), tc.id)
 			require.Error(t, err)
 			require.NotErrorIs(t, err, desire.ErrNotFound)
+			if tc.want != nil {
+				require.ErrorIs(t, err, tc.want)
+				return
+			}
+			// A matching-type identity keeps the validation error itself.
+			require.NotErrorIs(t, err, errNotAddressable)
+			require.ErrorContains(t, err, "resource")
 		})
 	}
 	require.Zero(t, requests, "a rejected identity must not reach the gateway")
