@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"reflect"
 	"testing"
 
@@ -22,35 +23,63 @@ const (
 	ownerA               = "owner-a"
 	ownerB               = "owner-b"
 	sweeperOwner         = "sweeper"
-	kubeContentV1        = `{"v":1}`
-	kubeContentV2        = `{"v":2}`
 	mutatedStatusMessage = "mutated"
 	testTargetVersion    = "v1"
 )
+
+// fixtureOriginID gives every fixture create a stable, non-empty OriginID:
+// the store API requires a resource_id on every write.
+func fixtureOriginID(id desire.Identity) string {
+	return "conformance-" + id.Name
+}
 
 func identity(managementCluster string, typ desire.DesireType, name string) desire.Identity {
 	return desire.Identity{
 		ManagementCluster: managementCluster,
 		Type:              typ,
-		Group:             "apps",
+		Group:             "", // Core group, so v1 ConfigMap manifests match the identity.
 		Resource:          resourceConfigMaps,
 		Namespace:         "default",
 		Name:              name,
 	}
 }
 
+// applyManifest returns a compact core-group v1 ConfigMap manifest whose
+// metadata matches id and whose data carries value. It is the fixture for
+// Apply creates and updates: the store API checks the manifest against the
+// path identity, and comparisons use the exact compact bytes it produces.
+func applyManifest(id desire.Identity, value string) string {
+	return fmt.Sprintf(
+		`{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":%q,"namespace":%q},"data":{"value":%q}}`,
+		id.Name, id.Namespace, value)
+}
+
+// clusterRoleManifest returns a compact ClusterRole manifest matching a
+// cluster-scoped rbac.authorization.k8s.io identity.
+func clusterRoleManifest(id desire.Identity) string {
+	return fmt.Sprintf(
+		`{"apiVersion":"rbac.authorization.k8s.io/v1","kind":"ClusterRole","metadata":{"name":%q}}`,
+		id.Name)
+}
+
 func newApplyDesire(id desire.Identity, owner string, content string) desire.ApplyDesire {
 	return desire.ApplyDesire{
 		Identity: id,
 		Owner:    owner,
+		OriginID: fixtureOriginID(id),
 		Spec:     desire.ApplySpec{KubeContent: json.RawMessage(content)},
 	}
+}
+
+func newConfigMapDesire(id desire.Identity, owner, value string) desire.ApplyDesire {
+	return newApplyDesire(id, owner, applyManifest(id, value))
 }
 
 func newDeleteDesire(id desire.Identity, owner string) desire.DeleteDesire {
 	return desire.DeleteDesire{
 		Identity: id,
 		Owner:    owner,
+		OriginID: fixtureOriginID(id),
 	}
 }
 
@@ -58,6 +87,7 @@ func newReadDesire(id desire.Identity, owner string) desire.ReadDesire {
 	return desire.ReadDesire{
 		Identity:      id,
 		Owner:         owner,
+		OriginID:      fixtureOriginID(id),
 		TargetVersion: testTargetVersion,
 	}
 }
@@ -81,15 +111,35 @@ func seedSpecStore(t *testing.T, s desire.StatusStore) desire.SpecStore {
 	return sp
 }
 
+// SpecSuiteOption adjusts how RunSpecStoreSuite runs. Without options the
+// full suite runs, which is what every backend uses.
+type SpecSuiteOption func(*specSuiteOptions)
+
+type specSuiteOptions struct {
+	withoutPrefixDelete bool
+}
+
+// RESTV1 runs the spec suite against a REST v1 store surface. REST v1 has no
+// prefix-delete operation, so the DeleteByPrefix group is excluded with a
+// logged reason rather than skipped silently; every other case runs
+// unchanged. HYPERFLEET-1991 owns the contract decision.
+func RESTV1() SpecSuiteOption {
+	return func(o *specSuiteOptions) { o.withoutPrefixDelete = true }
+}
+
 // RunSpecStoreSuite exercises SpecStore.
-func RunSpecStoreSuite(t *testing.T, newStore func(t *testing.T) desire.SpecStore) {
+func RunSpecStoreSuite(t *testing.T, newStore func(t *testing.T) desire.SpecStore, opts ...SpecSuiteOption) {
+	cfg := specSuiteOptions{}
+	for _, opt := range opts {
+		opt(&cfg)
+	}
 	ctx := context.Background()
 
 	t.Run("ApplyDesire", func(t *testing.T) {
 		t.Run("CreateGetRoundTrip", func(t *testing.T) {
 			store := newStore(t)
 			id := identity("cluster-a", desire.TypeApply, "cm-1")
-			d := newApplyDesire(id, ownerA, `{"kind":"ConfigMap"}`)
+			d := newConfigMapDesire(id, ownerA, "one")
 			d.Generation = 99 // Generation is store-owned, not caller-supplied.
 
 			created, err := store.CreateApplyDesire(ctx, d)
@@ -118,7 +168,7 @@ func RunSpecStoreSuite(t *testing.T, newStore func(t *testing.T) desire.SpecStor
 		t.Run("CreateExistingReturnsAlreadyExists", func(t *testing.T) {
 			store := newStore(t)
 			id := identity("cluster-a", desire.TypeApply, "cm-2")
-			d := newApplyDesire(id, ownerA, `{}`)
+			d := newConfigMapDesire(id, ownerA, "one")
 
 			if _, err := store.CreateApplyDesire(ctx, d); err != nil {
 				t.Fatalf("first CreateApplyDesire: %v", err)
@@ -139,7 +189,7 @@ func RunSpecStoreSuite(t *testing.T, newStore func(t *testing.T) desire.SpecStor
 				Name:              "system:controller:attachdetach-controller",
 			}
 
-			if _, err := store.CreateApplyDesire(ctx, newApplyDesire(id, ownerA, `{}`)); err != nil {
+			if _, err := store.CreateApplyDesire(ctx, newApplyDesire(id, ownerA, clusterRoleManifest(id))); err != nil {
 				t.Fatalf("CreateApplyDesire: %v", err)
 			}
 			got, err := store.GetApplyDesire(ctx, id)
@@ -161,11 +211,11 @@ func RunSpecStoreSuite(t *testing.T, newStore func(t *testing.T) desire.SpecStor
 		t.Run("CreateDuplicateDifferentOwnerReturnsOwnerConflict", func(t *testing.T) {
 			store := newStore(t)
 			id := identity("cluster-a", desire.TypeApply, "owner-first")
-			if _, err := store.CreateApplyDesire(ctx, newApplyDesire(id, ownerA, `{}`)); err != nil {
+			if _, err := store.CreateApplyDesire(ctx, newConfigMapDesire(id, ownerA, "one")); err != nil {
 				t.Fatalf("CreateApplyDesire: %v", err)
 			}
 
-			_, err := store.CreateApplyDesire(ctx, newApplyDesire(id, ownerB, `{}`))
+			_, err := store.CreateApplyDesire(ctx, newConfigMapDesire(id, ownerB, "two"))
 			if !errors.Is(err, desire.ErrOwnerConflict) {
 				t.Fatalf("expected ErrOwnerConflict for different owner duplicate, got %v", err)
 			}
@@ -174,7 +224,8 @@ func RunSpecStoreSuite(t *testing.T, newStore func(t *testing.T) desire.SpecStor
 		t.Run("ReturnedSpecIsIsolatedFromCallerMutation", func(t *testing.T) {
 			store := newStore(t)
 			id := identity("cluster-a", desire.TypeApply, "clone-spec")
-			created, err := store.CreateApplyDesire(ctx, newApplyDesire(id, ownerA, kubeContentV1))
+			content := applyManifest(id, "one")
+			created, err := store.CreateApplyDesire(ctx, newApplyDesire(id, ownerA, content))
 			if err != nil {
 				t.Fatalf("CreateApplyDesire: %v", err)
 			}
@@ -184,7 +235,7 @@ func RunSpecStoreSuite(t *testing.T, newStore func(t *testing.T) desire.SpecStor
 			if err != nil {
 				t.Fatalf("GetApplyDesire: %v", err)
 			}
-			if string(got.Spec.KubeContent) != kubeContentV1 {
+			if string(got.Spec.KubeContent) != content {
 				t.Fatalf("expected store to retain original KubeContent, got %q", got.Spec.KubeContent)
 			}
 		})
@@ -192,7 +243,8 @@ func RunSpecStoreSuite(t *testing.T, newStore func(t *testing.T) desire.SpecStor
 		t.Run("InputSpecIsIsolatedFromCallerMutation", func(t *testing.T) {
 			store := newStore(t)
 			id := identity("cluster-a", desire.TypeApply, "clone-input")
-			d := newApplyDesire(id, ownerA, kubeContentV1)
+			content := applyManifest(id, "one")
+			d := newApplyDesire(id, ownerA, content)
 			if _, err := store.CreateApplyDesire(ctx, d); err != nil {
 				t.Fatalf("CreateApplyDesire: %v", err)
 			}
@@ -202,7 +254,7 @@ func RunSpecStoreSuite(t *testing.T, newStore func(t *testing.T) desire.SpecStor
 			if err != nil {
 				t.Fatalf("GetApplyDesire: %v", err)
 			}
-			if string(got.Spec.KubeContent) != kubeContentV1 {
+			if string(got.Spec.KubeContent) != content {
 				t.Fatalf("expected store to retain original KubeContent after input mutation, got %q", got.Spec.KubeContent)
 			}
 		})
@@ -210,7 +262,7 @@ func RunSpecStoreSuite(t *testing.T, newStore func(t *testing.T) desire.SpecStor
 		t.Run("UpdateSpecRejectsEmptyKubeContent", func(t *testing.T) {
 			store := newStore(t)
 			id := identity("cluster-a", desire.TypeApply, "empty-update")
-			created, err := store.CreateApplyDesire(ctx, newApplyDesire(id, ownerA, kubeContentV1))
+			created, err := store.CreateApplyDesire(ctx, newConfigMapDesire(id, ownerA, "one"))
 			if err != nil {
 				t.Fatalf("CreateApplyDesire: %v", err)
 			}
@@ -237,7 +289,7 @@ func RunSpecStoreSuite(t *testing.T, newStore func(t *testing.T) desire.SpecStor
 			idApply := identity("cluster-a", desire.TypeApply, "status-clear")
 			idRead := identity(idApply.ManagementCluster, desire.TypeRead, idApply.Name)
 
-			created, err := store.CreateApplyDesire(ctx, newApplyDesire(idApply, ownerA, `{}`))
+			created, err := store.CreateApplyDesire(ctx, newConfigMapDesire(idApply, ownerA, "one"))
 			if err != nil {
 				t.Fatalf("CreateApplyDesire: %v", err)
 			}
@@ -256,7 +308,7 @@ func RunSpecStoreSuite(t *testing.T, newStore func(t *testing.T) desire.SpecStor
 				t.Fatalf("DeleteApplyDesire: %v", deleteErr)
 			}
 
-			recreated, err := store.CreateApplyDesire(ctx, newApplyDesire(idApply, ownerA, `{"v":2}`))
+			recreated, err := store.CreateApplyDesire(ctx, newConfigMapDesire(idApply, ownerA, "two"))
 			if err != nil {
 				t.Fatalf("recreate CreateApplyDesire: %v", err)
 			}
@@ -282,13 +334,13 @@ func RunSpecStoreSuite(t *testing.T, newStore func(t *testing.T) desire.SpecStor
 			store := newStore(t)
 			id := identity("cluster-a", desire.TypeApply, "cm-4")
 
-			created, err := store.CreateApplyDesire(ctx, newApplyDesire(id, ownerA, `{"v":1}`))
+			created, err := store.CreateApplyDesire(ctx, newConfigMapDesire(id, ownerA, "one"))
 			if err != nil {
 				t.Fatalf("CreateApplyDesire: %v", err)
 			}
 
 			updated, err := store.UpdateApplyDesireSpec(
-				ctx, id, desire.ApplySpec{KubeContent: json.RawMessage(kubeContentV2)}, ownerA, created.Version,
+				ctx, id, desire.ApplySpec{KubeContent: json.RawMessage(applyManifest(id, "two"))}, ownerA, created.Version,
 			)
 			if err != nil {
 				t.Fatalf("UpdateApplyDesireSpec: %v", err)
@@ -307,7 +359,12 @@ func RunSpecStoreSuite(t *testing.T, newStore func(t *testing.T) desire.SpecStor
 		t.Run("OnlyChangedSpecAdvancesGeneration", func(t *testing.T) {
 			store := newStore(t)
 			id := identity("cluster-a", desire.TypeApply, "generation-writes")
-			const initial = `{"v":1,"meta":{"a":true,"b":[1,2]}}`
+			// initial carries a nested object so the equivalent update can
+			// reorder members without changing the JSON value.
+			initial := fmt.Sprintf(
+				`{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":%q,"namespace":%q},`+
+					`"data":{"value":"initial","meta":{"a":true,"b":[1,2]}}}`,
+				id.Name, id.Namespace)
 			created, err := store.CreateApplyDesire(ctx, newApplyDesire(id, ownerA, initial))
 			if err != nil {
 				t.Fatalf("CreateApplyDesire: %v", err)
@@ -334,7 +391,14 @@ func RunSpecStoreSuite(t *testing.T, newStore func(t *testing.T) desire.SpecStor
 			if err != nil {
 				t.Fatalf("UpdateApplyDesireSpec with identical content: %v", err)
 			}
-			const equivalent = ` { "meta": { "b": [1, 2], "a": true }, "v": 1 } `
+			// equivalent is the same JSON value with a genuinely different
+			// member order and spacing, so the case still distinguishes
+			// semantic comparison from byte equality.
+			equivalent := fmt.Sprintf(
+				`{ "data" : { "meta" : { "b" : [ 1 , 2 ] , "a" : true } , "value" : "initial" } , `+
+					`"kind" : "ConfigMap" , "apiVersion" : "v1" , `+
+					`"metadata" : { "namespace" : %q , "name" : %q } }`,
+				id.Namespace, id.Name)
 			second, err := store.UpdateApplyDesireSpec(
 				ctx, id, desire.ApplySpec{KubeContent: json.RawMessage(equivalent)}, ownerA, first.Version,
 			)
@@ -362,7 +426,10 @@ func RunSpecStoreSuite(t *testing.T, newStore func(t *testing.T) desire.SpecStor
 				t.Errorf("repeated equivalent update = Generation %d Version %d, want %d and %d",
 					repeated.Generation, repeated.Version, second.Generation, second.Version+1)
 			}
-			const changed = `{"v":2,"meta":{"a":true,"b":[1,2]}}`
+			changed := fmt.Sprintf(
+				`{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":%q,"namespace":%q},`+
+					`"data":{"value":"changed","meta":{"a":true,"b":[1,2]}}}`,
+				id.Name, id.Namespace)
 			third, err := store.UpdateApplyDesireSpec(
 				ctx, id, desire.ApplySpec{KubeContent: json.RawMessage(changed)}, ownerA, repeated.Version,
 			)
@@ -424,7 +491,7 @@ func RunSpecStoreSuite(t *testing.T, newStore func(t *testing.T) desire.SpecStor
 						t.Fatal("store must also implement desire.StatusStore")
 					}
 					id := identity("cluster-a", desire.TypeApply, "status-preserved-on-update")
-					created, err := store.CreateApplyDesire(ctx, newApplyDesire(id, ownerA, kubeContentV1))
+					created, err := store.CreateApplyDesire(ctx, newConfigMapDesire(id, ownerA, "one"))
 					if err != nil {
 						t.Fatalf("CreateApplyDesire: %v", err)
 					}
@@ -437,7 +504,7 @@ func RunSpecStoreSuite(t *testing.T, newStore func(t *testing.T) desire.SpecStor
 						t.Fatalf("GetApplyDesire before spec update: %v", err)
 					}
 					updated, err := store.UpdateApplyDesireSpec(
-						ctx, id, desire.ApplySpec{KubeContent: json.RawMessage(kubeContentV2)}, ownerA, withStatus.Version,
+						ctx, id, desire.ApplySpec{KubeContent: json.RawMessage(applyManifest(id, "two"))}, ownerA, withStatus.Version,
 					)
 					if err != nil {
 						t.Fatalf("UpdateApplyDesireSpec: %v", err)
@@ -463,13 +530,14 @@ func RunSpecStoreSuite(t *testing.T, newStore func(t *testing.T) desire.SpecStor
 			store := newStore(t)
 			id := identity("cluster-a", desire.TypeApply, "update-clone-returned")
 
-			created, err := store.CreateApplyDesire(ctx, newApplyDesire(id, ownerA, kubeContentV1))
+			created, err := store.CreateApplyDesire(ctx, newConfigMapDesire(id, ownerA, "one"))
 			if err != nil {
 				t.Fatalf("CreateApplyDesire: %v", err)
 			}
 
+			updateContent := applyManifest(id, "two")
 			updated, err := store.UpdateApplyDesireSpec(
-				ctx, id, desire.ApplySpec{KubeContent: json.RawMessage(kubeContentV2)}, ownerA, created.Version,
+				ctx, id, desire.ApplySpec{KubeContent: json.RawMessage(updateContent)}, ownerA, created.Version,
 			)
 			if err != nil {
 				t.Fatalf("UpdateApplyDesireSpec: %v", err)
@@ -480,7 +548,7 @@ func RunSpecStoreSuite(t *testing.T, newStore func(t *testing.T) desire.SpecStor
 			if err != nil {
 				t.Fatalf("GetApplyDesire: %v", err)
 			}
-			if string(got.Spec.KubeContent) != kubeContentV2 {
+			if string(got.Spec.KubeContent) != updateContent {
 				t.Fatalf("expected store to retain updated KubeContent, got %q", got.Spec.KubeContent)
 			}
 		})
@@ -489,12 +557,13 @@ func RunSpecStoreSuite(t *testing.T, newStore func(t *testing.T) desire.SpecStor
 			store := newStore(t)
 			id := identity("cluster-a", desire.TypeApply, "update-clone-input")
 
-			created, err := store.CreateApplyDesire(ctx, newApplyDesire(id, ownerA, kubeContentV1))
+			created, err := store.CreateApplyDesire(ctx, newConfigMapDesire(id, ownerA, "one"))
 			if err != nil {
 				t.Fatalf("CreateApplyDesire: %v", err)
 			}
 
-			spec := desire.ApplySpec{KubeContent: json.RawMessage(kubeContentV2)}
+			updateContent := applyManifest(id, "two")
+			spec := desire.ApplySpec{KubeContent: json.RawMessage(updateContent)}
 			if _, updateErr := store.UpdateApplyDesireSpec(ctx, id, spec, ownerA, created.Version); updateErr != nil {
 				t.Fatalf("UpdateApplyDesireSpec: %v", updateErr)
 			}
@@ -504,7 +573,7 @@ func RunSpecStoreSuite(t *testing.T, newStore func(t *testing.T) desire.SpecStor
 			if err != nil {
 				t.Fatalf("GetApplyDesire: %v", err)
 			}
-			if string(got.Spec.KubeContent) != kubeContentV2 {
+			if string(got.Spec.KubeContent) != updateContent {
 				t.Fatalf("expected store to retain updated KubeContent after input mutation, got %q", got.Spec.KubeContent)
 			}
 		})
@@ -513,13 +582,13 @@ func RunSpecStoreSuite(t *testing.T, newStore func(t *testing.T) desire.SpecStor
 			store := newStore(t)
 			id := identity("cluster-a", desire.TypeApply, "owner-reject")
 
-			created, err := store.CreateApplyDesire(ctx, newApplyDesire(id, ownerA, `{"v":1}`))
+			created, err := store.CreateApplyDesire(ctx, newConfigMapDesire(id, ownerA, "one"))
 			if err != nil {
 				t.Fatalf("CreateApplyDesire: %v", err)
 			}
 
 			_, err = store.UpdateApplyDesireSpec(
-				ctx, id, desire.ApplySpec{KubeContent: json.RawMessage(kubeContentV2)}, ownerB, created.Version,
+				ctx, id, desire.ApplySpec{KubeContent: json.RawMessage(applyManifest(id, "two"))}, ownerB, created.Version,
 			)
 			if !errors.Is(err, desire.ErrOwnerConflict) {
 				t.Fatalf("expected ErrOwnerConflict for a different owner, got %v", err)
@@ -537,7 +606,7 @@ func RunSpecStoreSuite(t *testing.T, newStore func(t *testing.T) desire.SpecStor
 			store := newStore(t)
 			id := identity("cluster-a", desire.TypeApply, "cm-6")
 
-			created, err := store.CreateApplyDesire(ctx, newApplyDesire(id, ownerA, `{}`))
+			created, err := store.CreateApplyDesire(ctx, newConfigMapDesire(id, ownerA, "one"))
 			if err != nil {
 				t.Fatalf("CreateApplyDesire: %v", err)
 			}
@@ -552,13 +621,14 @@ func RunSpecStoreSuite(t *testing.T, newStore func(t *testing.T) desire.SpecStor
 		t.Run("DeleteStaleVersionRejected", func(t *testing.T) {
 			store := newStore(t)
 			id := identity("cluster-a", desire.TypeApply, "cm-stale")
-
-			created, err := store.CreateApplyDesire(ctx, newApplyDesire(id, ownerA, kubeContentV1))
+			content := applyManifest(id, "one")
+			created, err := store.CreateApplyDesire(ctx, newApplyDesire(id, ownerA, content))
 			if err != nil {
 				t.Fatalf("CreateApplyDesire: %v", err)
 			}
+			updateContent := applyManifest(id, "two")
 			updated, err := store.UpdateApplyDesireSpec(
-				ctx, id, desire.ApplySpec{KubeContent: json.RawMessage(kubeContentV2)}, ownerA, created.Version,
+				ctx, id, desire.ApplySpec{KubeContent: json.RawMessage(updateContent)}, ownerA, created.Version,
 			)
 			if err != nil {
 				t.Fatalf("UpdateApplyDesireSpec: %v", err)
@@ -574,7 +644,7 @@ func RunSpecStoreSuite(t *testing.T, newStore func(t *testing.T) desire.SpecStor
 			if got.Version != updated.Version {
 				t.Errorf("expected Version == %d to survive a stale-version delete, got %d", updated.Version, got.Version)
 			}
-			if string(got.Spec.KubeContent) != kubeContentV2 {
+			if string(got.Spec.KubeContent) != updateContent {
 				t.Errorf("stale-version delete changed KubeContent: got %q", got.Spec.KubeContent)
 			}
 		})
@@ -583,7 +653,7 @@ func RunSpecStoreSuite(t *testing.T, newStore func(t *testing.T) desire.SpecStor
 			store := newStore(t)
 			id := identity("cluster-a", desire.TypeApply, "cm-owner")
 
-			created, err := store.CreateApplyDesire(ctx, newApplyDesire(id, ownerA, kubeContentV1))
+			created, err := store.CreateApplyDesire(ctx, newConfigMapDesire(id, ownerA, "one"))
 			if err != nil {
 				t.Fatalf("CreateApplyDesire: %v", err)
 			}
@@ -758,10 +828,10 @@ func RunSpecStoreSuite(t *testing.T, newStore func(t *testing.T) desire.SpecStor
 			idA := identity("cluster-a", desire.TypeApply, "res-a")
 			idB := identity("cluster-b", desire.TypeApply, "res-b")
 
-			if _, err := store.CreateApplyDesire(ctx, newApplyDesire(idA, "owner", `{}`)); err != nil {
+			if _, err := store.CreateApplyDesire(ctx, newConfigMapDesire(idA, "owner", "one")); err != nil {
 				t.Fatalf("CreateApplyDesire(a): %v", err)
 			}
-			if _, err := store.CreateApplyDesire(ctx, newApplyDesire(idB, "owner", `{}`)); err != nil {
+			if _, err := store.CreateApplyDesire(ctx, newConfigMapDesire(idB, "owner", "one")); err != nil {
 				t.Fatalf("CreateApplyDesire(b): %v", err)
 			}
 
@@ -846,7 +916,7 @@ func RunSpecStoreSuite(t *testing.T, newStore func(t *testing.T) desire.SpecStor
 			store := newStore(t)
 			id := identity("cluster-a", desire.TypeApply, "mutual-1")
 
-			_, err := store.CreateApplyDesire(ctx, newApplyDesire(id, ownerA, `{}`))
+			_, err := store.CreateApplyDesire(ctx, newConfigMapDesire(id, ownerA, "one"))
 			if err != nil {
 				t.Fatalf("CreateApplyDesire: %v", err)
 			}
@@ -878,7 +948,7 @@ func RunSpecStoreSuite(t *testing.T, newStore func(t *testing.T) desire.SpecStor
 			}
 
 			applyID := identity(id.ManagementCluster, desire.TypeApply, id.Name)
-			_, err = store.CreateApplyDesire(ctx, newApplyDesire(applyID, ownerA, `{}`))
+			_, err = store.CreateApplyDesire(ctx, newConfigMapDesire(applyID, ownerA, "one"))
 			if !errors.Is(err, desire.ErrDeletePending) {
 				t.Fatalf("expected ErrDeletePending when Apply follows Delete, got %v", err)
 			}
@@ -903,7 +973,7 @@ func RunSpecStoreSuite(t *testing.T, newStore func(t *testing.T) desire.SpecStor
 			}
 
 			applyID := identity(deleteID.ManagementCluster, desire.TypeApply, deleteID.Name)
-			if _, err := store.CreateApplyDesire(ctx, newApplyDesire(applyID, ownerA, `{}`)); err != nil {
+			if _, err := store.CreateApplyDesire(ctx, newConfigMapDesire(applyID, ownerA, "one")); err != nil {
 				t.Fatalf("CreateApplyDesire after confirmed Delete: %v", err)
 			}
 			if _, err := store.GetDeleteDesire(ctx, deleteID); !errors.Is(err, desire.ErrNotFound) {
@@ -916,7 +986,7 @@ func RunSpecStoreSuite(t *testing.T, newStore func(t *testing.T) desire.SpecStor
 			idApply := identity("cluster-a", desire.TypeApply, "mutual-4")
 			idRead := identity(idApply.ManagementCluster, desire.TypeRead, idApply.Name)
 
-			appliedD, err := store.CreateApplyDesire(ctx, newApplyDesire(idApply, ownerA, `{}`))
+			appliedD, err := store.CreateApplyDesire(ctx, newConfigMapDesire(idApply, ownerA, "one"))
 			if err != nil {
 				t.Fatalf("CreateApplyDesire: %v", err)
 			}
@@ -991,7 +1061,7 @@ func RunSpecStoreSuite(t *testing.T, newStore func(t *testing.T) desire.SpecStor
 			idApply := identity("cluster-a", desire.TypeApply, "cross-owner-1")
 			idRead := identity(idApply.ManagementCluster, desire.TypeRead, idApply.Name)
 
-			if _, err := store.CreateApplyDesire(ctx, newApplyDesire(idApply, ownerA, `{}`)); err != nil {
+			if _, err := store.CreateApplyDesire(ctx, newConfigMapDesire(idApply, ownerA, "one")); err != nil {
 				t.Fatalf("CreateApplyDesire: %v", err)
 			}
 			if _, err := store.CreateReadDesire(ctx, newReadDesire(idRead, ownerB)); !errors.Is(
@@ -1006,7 +1076,7 @@ func RunSpecStoreSuite(t *testing.T, newStore func(t *testing.T) desire.SpecStor
 			idApply := identity("cluster-a", desire.TypeApply, "cross-owner-2")
 			idDelete := identity(idApply.ManagementCluster, desire.TypeDelete, idApply.Name)
 
-			if _, err := store.CreateApplyDesire(ctx, newApplyDesire(idApply, ownerA, `{}`)); err != nil {
+			if _, err := store.CreateApplyDesire(ctx, newConfigMapDesire(idApply, ownerA, "one")); err != nil {
 				t.Fatalf("CreateApplyDesire: %v", err)
 			}
 			if _, err := store.CreateDeleteDesire(ctx, newDeleteDesire(idDelete, ownerB)); !errors.Is(
@@ -1024,7 +1094,7 @@ func RunSpecStoreSuite(t *testing.T, newStore func(t *testing.T) desire.SpecStor
 			if _, err := store.CreateReadDesire(ctx, newReadDesire(idRead, ownerA)); err != nil {
 				t.Fatalf("CreateReadDesire: %v", err)
 			}
-			if _, err := store.CreateApplyDesire(ctx, newApplyDesire(idApply, ownerB, `{}`)); !errors.Is(
+			if _, err := store.CreateApplyDesire(ctx, newConfigMapDesire(idApply, ownerB, "one")); !errors.Is(
 				err, desire.ErrOwnerConflict,
 			) {
 				t.Fatalf("expected ErrOwnerConflict for foreign owner Apply under Read, got %v", err)
@@ -1039,7 +1109,7 @@ func RunSpecStoreSuite(t *testing.T, newStore func(t *testing.T) desire.SpecStor
 			if _, err := store.CreateDeleteDesire(ctx, newDeleteDesire(idDelete, ownerA)); err != nil {
 				t.Fatalf("CreateDeleteDesire: %v", err)
 			}
-			if _, err := store.CreateApplyDesire(ctx, newApplyDesire(idApply, ownerB, `{}`)); !errors.Is(
+			if _, err := store.CreateApplyDesire(ctx, newConfigMapDesire(idApply, ownerB, "one")); !errors.Is(
 				err, desire.ErrOwnerConflict,
 			) {
 				t.Fatalf("expected ErrOwnerConflict for foreign owner Apply under Delete, got %v", err)
@@ -1054,7 +1124,7 @@ func RunSpecStoreSuite(t *testing.T, newStore func(t *testing.T) desire.SpecStor
 			if _, err := store.CreateReadDesire(ctx, newReadDesire(idRead, ownerA)); err != nil {
 				t.Fatalf("CreateReadDesire: %v", err)
 			}
-			if _, err := store.CreateApplyDesire(ctx, newApplyDesire(idApply, ownerA, `{}`)); err != nil {
+			if _, err := store.CreateApplyDesire(ctx, newConfigMapDesire(idApply, ownerA, "one")); err != nil {
 				t.Fatalf("expected same-owner Apply alongside Read to succeed, got %v", err)
 			}
 		})
@@ -1067,7 +1137,7 @@ func RunSpecStoreSuite(t *testing.T, newStore func(t *testing.T) desire.SpecStor
 			}
 			idApply := identity("cluster-a", desire.TypeApply, "type-guard")
 
-			created, err := store.CreateApplyDesire(ctx, newApplyDesire(idApply, ownerA, `{}`))
+			created, err := store.CreateApplyDesire(ctx, newConfigMapDesire(idApply, ownerA, "one"))
 			if err != nil {
 				t.Fatalf("CreateApplyDesire: %v", err)
 			}
@@ -1110,6 +1180,16 @@ func RunSpecStoreSuite(t *testing.T, newStore func(t *testing.T) desire.SpecStor
 		})
 	})
 
+	if cfg.withoutPrefixDelete {
+		t.Log("spec suite: excluding DeleteByPrefix: REST v1 has no prefix-delete operation (follow-up: HYPERFLEET-1991)")
+	} else {
+		runDeleteByPrefixGroup(t, newStore)
+	}
+}
+
+func runDeleteByPrefixGroup(t *testing.T, newStore func(t *testing.T) desire.SpecStore) {
+	ctx := context.Background()
+
 	t.Run("DeleteByPrefix", func(t *testing.T) {
 		t.Run("RemovesMatchingApplyOnly", func(t *testing.T) {
 			store := newStore(t)
@@ -1118,7 +1198,7 @@ func RunSpecStoreSuite(t *testing.T, newStore func(t *testing.T) desire.SpecStor
 			otherCluster := identity("cluster-b", desire.TypeApply, "drop")
 
 			for _, id := range []desire.Identity{keep, drop, otherCluster} {
-				if _, err := store.CreateApplyDesire(ctx, newApplyDesire(id, ownerA, `{}`)); err != nil {
+				if _, err := store.CreateApplyDesire(ctx, newConfigMapDesire(id, ownerA, "one")); err != nil {
 					t.Fatalf("CreateApplyDesire(%s): %v", id.Name, err)
 				}
 			}
@@ -1147,7 +1227,7 @@ func RunSpecStoreSuite(t *testing.T, newStore func(t *testing.T) desire.SpecStor
 			idApply := identity("cluster-a", desire.TypeApply, "shared")
 			idRead := identity(idApply.ManagementCluster, desire.TypeRead, idApply.Name)
 
-			if _, err := store.CreateApplyDesire(ctx, newApplyDesire(idApply, ownerA, `{}`)); err != nil {
+			if _, err := store.CreateApplyDesire(ctx, newConfigMapDesire(idApply, ownerA, "one")); err != nil {
 				t.Fatalf("CreateApplyDesire: %v", err)
 			}
 			if _, err := store.CreateReadDesire(ctx, newReadDesire(idRead, ownerA)); err != nil {
@@ -1204,7 +1284,7 @@ func RunSpecStoreSuite(t *testing.T, newStore func(t *testing.T) desire.SpecStor
 			idApply := identity("cluster-a", desire.TypeApply, "ver-bump")
 			idRead := identity(idApply.ManagementCluster, desire.TypeRead, idApply.Name)
 
-			applied, err := store.CreateApplyDesire(ctx, newApplyDesire(idApply, ownerA, `{}`))
+			applied, err := store.CreateApplyDesire(ctx, newConfigMapDesire(idApply, ownerA, "one"))
 			if err != nil {
 				t.Fatalf("CreateApplyDesire: %v", err)
 			}
@@ -1229,7 +1309,8 @@ func RunSpecStoreSuite(t *testing.T, newStore func(t *testing.T) desire.SpecStor
 			}
 
 			if _, updateErr := store.UpdateApplyDesireSpec(
-				ctx, idApply, desire.ApplySpec{KubeContent: json.RawMessage(`{"v":2}`)}, ownerA, applied.Version,
+				ctx, idApply, desire.ApplySpec{KubeContent: json.RawMessage(applyManifest(idApply, "two"))},
+				ownerA, applied.Version,
 			); updateErr != nil {
 				t.Fatalf("expected update with unchanged version %d to succeed, got %v", applied.Version, updateErr)
 			}
@@ -1256,7 +1337,7 @@ func RunStatusStoreSuite(t *testing.T, newStore func(t *testing.T) desire.Status
 			spec := seedSpecStore(t, store)
 			id := identity("cluster-a", desire.TypeApply, "cm-2")
 
-			created, err := spec.CreateApplyDesire(ctx, newApplyDesire(id, ownerA, `{}`))
+			created, err := spec.CreateApplyDesire(ctx, newConfigMapDesire(id, ownerA, "one"))
 			if err != nil {
 				t.Fatalf("CreateApplyDesire: %v", err)
 			}
@@ -1284,7 +1365,8 @@ func RunStatusStoreSuite(t *testing.T, newStore func(t *testing.T) desire.Status
 			store := newStore(t)
 			spec := seedSpecStore(t, store)
 			id := identity("cluster-a", desire.TypeApply, "stale-status-after-spec")
-			created, err := spec.CreateApplyDesire(ctx, newApplyDesire(id, ownerA, kubeContentV1))
+			content := applyManifest(id, "one")
+			created, err := spec.CreateApplyDesire(ctx, newApplyDesire(id, ownerA, content))
 			if err != nil {
 				t.Fatalf("CreateApplyDesire: %v", err)
 			}
@@ -1300,8 +1382,9 @@ func RunStatusStoreSuite(t *testing.T, newStore func(t *testing.T) desire.Status
 			if err != nil {
 				t.Fatalf("GetApplyDesire before spec update: %v", err)
 			}
+			updateContent := applyManifest(id, "two")
 			updated, err := spec.UpdateApplyDesireSpec(
-				ctx, id, desire.ApplySpec{KubeContent: json.RawMessage(kubeContentV2)}, ownerA, withStatus.Version,
+				ctx, id, desire.ApplySpec{KubeContent: json.RawMessage(updateContent)}, ownerA, withStatus.Version,
 			)
 			if err != nil {
 				t.Fatalf("UpdateApplyDesireSpec: %v", err)
@@ -1324,7 +1407,7 @@ func RunStatusStoreSuite(t *testing.T, newStore func(t *testing.T) desire.Status
 				t.Fatalf("GetApplyDesire after stale status update: %v", err)
 			}
 			if got.Generation != updated.Generation || got.Version != updated.Version ||
-				string(got.Spec.KubeContent) != kubeContentV2 || !reflect.DeepEqual(got.Status, updated.Status) {
+				string(got.Spec.KubeContent) != updateContent || !reflect.DeepEqual(got.Status, updated.Status) {
 				t.Errorf("stale status write changed record: got %+v, want %+v", got, updated)
 			}
 		})
@@ -1334,7 +1417,7 @@ func RunStatusStoreSuite(t *testing.T, newStore func(t *testing.T) desire.Status
 			spec := seedSpecStore(t, store)
 			id := identity("cluster-a", desire.TypeApply, "status-clone-returned")
 
-			created, err := spec.CreateApplyDesire(ctx, newApplyDesire(id, ownerA, `{}`))
+			created, err := spec.CreateApplyDesire(ctx, newConfigMapDesire(id, ownerA, "one"))
 			if err != nil {
 				t.Fatalf("CreateApplyDesire: %v", err)
 			}
@@ -1363,7 +1446,7 @@ func RunStatusStoreSuite(t *testing.T, newStore func(t *testing.T) desire.Status
 			spec := seedSpecStore(t, store)
 			id := identity("cluster-a", desire.TypeApply, "status-clone-input")
 
-			created, err := spec.CreateApplyDesire(ctx, newApplyDesire(id, ownerA, `{}`))
+			created, err := spec.CreateApplyDesire(ctx, newConfigMapDesire(id, ownerA, "one"))
 			if err != nil {
 				t.Fatalf("CreateApplyDesire: %v", err)
 			}
@@ -1387,8 +1470,8 @@ func RunStatusStoreSuite(t *testing.T, newStore func(t *testing.T) desire.Status
 			store := newStore(t)
 			spec := seedSpecStore(t, store)
 			id := identity("cluster-a", desire.TypeApply, "cm-3")
-
-			created, err := spec.CreateApplyDesire(ctx, newApplyDesire(id, ownerA, `{"v":1}`))
+			content := applyManifest(id, "one")
+			created, err := spec.CreateApplyDesire(ctx, newApplyDesire(id, ownerA, content))
 			if err != nil {
 				t.Fatalf("CreateApplyDesire: %v", err)
 			}
@@ -1401,7 +1484,7 @@ func RunStatusStoreSuite(t *testing.T, newStore func(t *testing.T) desire.Status
 			if err != nil {
 				t.Fatalf("UpdateApplyDesireStatus: %v", err)
 			}
-			if string(afterStatus.Spec.KubeContent) != `{"v":1}` {
+			if string(afterStatus.Spec.KubeContent) != content {
 				t.Errorf("UpdateApplyDesireStatus must not change Spec, got %q", afterStatus.Spec.KubeContent)
 			}
 			if afterStatus.Generation != created.Generation {
@@ -1581,7 +1664,7 @@ func RunStatusStoreSuite(t *testing.T, newStore func(t *testing.T) desire.Status
 				readID := id
 				readID.Type = desire.TypeRead
 
-				createdApply, err := spec.CreateApplyDesire(ctx, newApplyDesire(id, ownerA, kubeContentV1))
+				createdApply, err := spec.CreateApplyDesire(ctx, newConfigMapDesire(id, ownerA, "one"))
 				if err != nil {
 					t.Fatalf("CreateApplyDesire: %v", err)
 				}
@@ -1724,7 +1807,7 @@ func RunSweeperStoreSuite(t *testing.T, newFixture func(t *testing.T) SweeperFix
 			idDelete := identity(idApply.ManagementCluster, desire.TypeDelete, idApply.Name)
 			idRead := identity(idApply.ManagementCluster, desire.TypeRead, idApply.Name)
 
-			_, err := f.Spec.CreateApplyDesire(ctx, newApplyDesire(idApply, ownerA, `{}`))
+			_, err := f.Spec.CreateApplyDesire(ctx, newConfigMapDesire(idApply, ownerA, "one"))
 			require.NoError(t, err, "CreateApplyDesire")
 			read, err := f.Spec.CreateReadDesire(ctx, newReadDesire(idRead, ownerA))
 			require.NoError(t, err, "CreateReadDesire")
@@ -1759,7 +1842,7 @@ func RunSweeperStoreSuite(t *testing.T, newFixture func(t *testing.T) SweeperFix
 				t.Errorf("expected ReadDesire Version %d unchanged, got %d", read.Version, gotRead.Version)
 			}
 
-			_, err = f.Spec.CreateApplyDesire(ctx, newApplyDesire(idApply, ownerB, `{}`))
+			_, err = f.Spec.CreateApplyDesire(ctx, newConfigMapDesire(idApply, ownerB, "one"))
 			require.ErrorIs(t, err, desire.ErrOwnerConflict, "CreateApplyDesire by another owner after sweeper create")
 
 			// Confirm the delete so the next create reaches the owner check instead of
@@ -1770,7 +1853,7 @@ func RunSweeperStoreSuite(t *testing.T, newFixture func(t *testing.T) SweeperFix
 				gotDelete.Version,
 			)
 			require.NoError(t, err, "UpdateDeleteDesireStatus")
-			_, err = f.Spec.CreateApplyDesire(ctx, newApplyDesire(idApply, sweeperOwner, `{}`))
+			_, err = f.Spec.CreateApplyDesire(ctx, newConfigMapDesire(idApply, sweeperOwner, "one"))
 			require.ErrorIs(t, err, desire.ErrOwnerConflict, "CreateApplyDesire by sweeper owner with foreign ReadDesire")
 		})
 
