@@ -108,8 +108,8 @@ github.com/onsi/ginkgo/v2 v2.27.4 h1:fcEcQW/A++6aZAZQNUmNjvA9PSOzefMJBerHJ4t8v8Y
 github.com/onsi/ginkgo/v2 v2.27.4/go.mod h1:ArE1D/XhNXBXCBkKOLkbsb2c81dQHCRcF5zwn/ykDRo=
 github.com/onsi/gomega v1.39.0 h1:y2ROC3hKFmQZJNFeGAMeHZKkjBL65mIZcvrLQBF9k6Q=
 github.com/onsi/gomega v1.39.0/go.mod h1:ZCU1pkQcXDO5Sl9/VVEGlDyp+zm0m1cmeG5TOzLgdh4=
-github.com/openshift-hyperfleet/hyperfleet-desire-store-spec v0.2.2 h1:y8WSBI8V4h00Vm+LItG5SaKeTDrKTkt+QMQChz7rSbY=
-github.com/openshift-hyperfleet/hyperfleet-desire-store-spec v0.2.2/go.mod h1:W3GBdGSDv7qKv02b1EGid7bBpkrh6w0sB9C2OqAnIZI=
+github.com/openshift-hyperfleet/hyperfleet-desire-store-spec v0.3.0 h1:H2hkBlVae6zU4rS+ejARNXZGQcYx4/bYwGvNcm7MUR4=
+github.com/openshift-hyperfleet/hyperfleet-desire-store-spec v0.3.0/go.mod h1:2oUN6TFd4JNeQPu/qDB9b2wNSWGLWcP9XMFIXWLXCG4=
 github.com/openshift-hyperfleet/hyperfleet-logger v0.0.0-20260811173525-c9f9e282d029 h1:c3GdD3EUdR9lRjNot+aBIxVbAXbOSTtiQpWVTHnFHaU=
 github.com/openshift-hyperfleet/hyperfleet-logger v0.0.0-20260811173525-c9f9e282d029/go.mod h1:5Nh2IMS2MouehZ4UiRXFMjhuwdys2DX26J4vArmXe6Y=
 github.com/pelletier/go-toml/v2 v2.2.4 h1:mye9XuhQ6gvn5h28+VilKrrPoQVanw5PMw/TB0t5Ec4=

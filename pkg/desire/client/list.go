@@ -102,12 +102,15 @@ func (c *Client) ListReferences(ctx context.Context, kind desire.DesireType) ([]
 		if page.NextCursor == nil {
 			break
 		}
-		var cursor string
-		if err := json.Unmarshal(page.NextCursor, &cursor); err != nil || cursor == "" || seen[cursor] {
+		var cursor *string
+		if err := json.Unmarshal(page.NextCursor, &cursor); err != nil || cursor == nil || seen[*cursor] {
 			return nil, errors.New("desire list returned an invalid or repeated cursor")
 		}
-		seen[cursor] = true
-		query.Set("cursor", cursor)
+		if *cursor == "" {
+			return nil, errors.New("desire list returned an empty next_cursor")
+		}
+		seen[*cursor] = true
+		query.Set("cursor", *cursor)
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
