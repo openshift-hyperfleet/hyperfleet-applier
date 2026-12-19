@@ -1,0 +1,112 @@
+suite: RBAC
+templates:
+  - templates/rbac.yaml
+
+release:
+  namespace: hyperfleet
+set:
+  rbac.create: true
+tests:
+  - it: renders ClusterRole rules for each explicit allowlist entry
+    set:
+      rbac.devModeWildcard: false
+      rbac.allowlist:
+        - apiGroups: [""]
+          resources: ["configmaps"]
+        - apiGroups: ["apps"]
+          resources: ["deployments"]
+    template: templates/rbac.yaml
+    documentIndex: 0
+    asserts:
+      - isKind:
+          of: ClusterRole
+      - contains:
+          path: rules
+          content:
+            apiGroups: [""]
+            resources: ["configmaps"]
+            verbs: ["get", "list", "watch", "create", "patch", "delete"]
+      - contains:
+          path: rules
+          content:
+            apiGroups: ["apps"]
+            resources: ["deployments"]
+            verbs: ["get", "list", "watch", "create", "patch", "delete"]
+
+  - it: renders ClusterRoleBinding with explicit allowlist
+    set:
+      rbac.devModeWildcard: false
+      rbac.allowlist:
+        - apiGroups: [""]
+          resources: ["configmaps"]
+    template: templates/rbac.yaml
+    documentIndex: 1
+    asserts:
+      - isKind:
+          of: ClusterRoleBinding
+      - equal:
+          path: roleRef.kind
+          value: ClusterRole
+      - equal:
+          path: roleRef.apiGroup
+          value: rbac.authorization.k8s.io
+      - equal:
+          path: subjects[0].kind
+          value: ServiceAccount
+      - equal:
+          path: subjects[0].namespace
+          value: hyperfleet
+
+  - it: renders wildcard ClusterRole when devModeWildcard is true
+    set:
+      rbac.devModeWildcard: true
+    template: templates/rbac.yaml
+    documentIndex: 0
+    asserts:
+      - isKind:
+          of: ClusterRole
+      - equal:
+          path: rules[0].apiGroups
+          value: ["*"]
+      - equal:
+          path: rules[0].resources
+          value: ["*"]
+      - equal:
+          path: rules[0].verbs
+          value: ["get", "list", "watch", "create", "update", "patch", "delete"]
+
+  - it: fails when rbac.create is true with no allowlist and devModeWildcard false
+    set:
+      rbac.allowlist: []
+      rbac.devModeWildcard: false
+      rbac.create: true
+    asserts:
+      - failedTemplate:
+          errorPattern: "rbac.allowlist must not be empty when rbac.create=true and rbac.devModeWildcard=false*"
+
+  - it: fails when devModeWildcard and allowlist are both set
+    set:
+      rbac.devModeWildcard: true
+      rbac.allowlist:
+        - apiGroups: [""]
+          resources: ["configmaps"]
+    asserts:
+      - failedTemplate:
+          errorPattern: "mutually exclusive"
+
+  - it: fails when allowlist contains a wildcard
+    set:
+      rbac.devModeWildcard: false
+      rbac.allowlist:
+        - apiGroups: [""]
+          resources: ["*"]
+    asserts:
+      - failedTemplate:
+          errorPattern: "Wildcards are not allowed"
+
+  - it: omits RBAC resources and skips validation when rbac.create is false
+    set:
+      rbac.create: false
+    asserts:
+      - hasDocuments:
+          count: 0
