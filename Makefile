@@ -224,10 +224,14 @@ verify-helm-docs: ## Verify chart README is up to date
 		(echo "ERROR: charts/README.md is out of date. Run 'make helm-docs' and commit the result." && exit 1)
 
 .PHONY: install-helm-plugins
-install-helm-plugins: ## Install required Helm plugins at pinned versions
-	@$(HELM) plugin list | grep -q unittest \
-	|| $(HELM) plugin install https://github.com/helm-unittest/helm-unittest.git \
-		--version "$(HELM_UNITTEST_VERSION)" --verify=false
+install-helm-plugins: ## Install required Helm plugins
+	@if $(HELM) unittest -h > /dev/null 2>&1; then \
+		echo "unittest plugin already installed"; \
+	else \
+		echo "installing unittest plugin" && \
+		$(HELM) plugin install https://github.com/helm-unittest/helm-unittest.git \
+			--version "$(HELM_UNITTEST_VERSION)" --verify=false; \
+	fi
 
 .PHONY: test-helm-unit
 test-helm-unit: install-helm-plugins ## Run Helm chart unit tests
