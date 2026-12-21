@@ -44,7 +44,9 @@ HELM_DOCS := $(call gotool,helm-docs)
 GOLANGCI_LINT := $(call gotool,golangci-lint)
 SETUP_ENVTEST := $(call gotool,setup-envtest)
 KUBECONFORM := $(call gotool,kubeconform)
+HELM := $(call gotool,helm)
 YQ := $(call gotool,yq)
+HELM_UNITTEST_VERSION ?= v1.3.0
 
 
 .PHONY: help
@@ -211,8 +213,6 @@ image-dev: check-quay-user image image-push ## Build and push dev image to dev Q
 
 ##@ Helm Charts
 
-HELM ?= helm
-
 .PHONY: helm-docs
 helm-docs: ## Generate Helm chart README from values.yaml annotations
 	$(HELM_DOCS) --chart-search-root=charts --sort-values-order=file
@@ -223,13 +223,20 @@ verify-helm-docs: ## Verify chart README is up to date
 	@git diff --exit-code charts/README.md > /dev/null 2>&1 || \
 		(echo "ERROR: charts/README.md is out of date. Run 'make helm-docs' and commit the result." && exit 1)
 
+.PHONY: install-helm-plugins
+install-helm-plugins: ## Install required Helm plugins
+	@if $(HELM) unittest -h > /dev/null 2>&1; then \
+		echo "unittest plugin already installed"; \
+	else \
+		echo "installing unittest plugin" && \
+		$(HELM) plugin install https://github.com/helm-unittest/helm-unittest.git \
+			--version "$(HELM_UNITTEST_VERSION)" --verify=false; \
+	fi
+
 .PHONY: test-helm-unit
-test-helm-unit:
-	@$(HELM) plugin list | grep -q unittest \
-	|| { echo "Error: helm-unittest plugin not installed.\n\
-	Run: 'helm plugin install https://github.com/helm-unittest/helm-unittest' "; exit 1; }
-	$(HELM) unittest charts/
+test-helm-unit: install-helm-plugins ## Run Helm chart unit tests
+	$(HELM) unittest -v charts/tests/values/common.yaml charts/
 
 .PHONY: test-helm
-test-helm: verify-helm-docs test-helm-unit ## Test Helm charts (unit, lint, template, validate, kubeconform)
+test-helm: verify-helm-docs test-helm-unit ## Test Helm  charts (lint, config validation, schema validation)
 	@HELM="$(HELM)" KUBECONFORM="$(KUBECONFORM)" YQ="$(YQ)" ./scripts/test-helm.sh
