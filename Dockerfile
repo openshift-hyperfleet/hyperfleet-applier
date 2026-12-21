@@ -1,6 +1,6 @@
 ARG BASE_IMAGE=registry.access.redhat.com/ubi9/ubi-minimal:latest
 
-FROM registry.access.redhat.com/ubi9/go-toolset:9.9-1796920965 AS builder
+FROM registry.access.redhat.com/ubi9/go-toolset:9.9-1797545153 AS builder
 
 ARG GIT_SHA=unknown
 ARG BUILD_DATE=""
